@@ -106,6 +106,16 @@ OI_LOCAL_USER_NAME="Local user"
 OI_LOCAL_USER_EMAIL=local@example.test
 ```
 
+For local multi-user collaboration testing, use:
+
+```bash
+OI_WEB_AUTH_MODE=local-users
+NEXT_PUBLIC_OI_WEB_AUTH_MODE=local-users
+```
+
+This shows a passwordless local sign-in form and derives stable app user IDs such as `local:alice`
+from the chosen username. This mode is for private local testing only.
+
 Self-hosted repositories are provider-explicit. The control plane returns `provider` on each
 repository from `GET /repos`; the web app carries selections as `provider:owner/name` and proxies
 branch/secret requests through `/api/repos/:provider/:owner/:name/...`.

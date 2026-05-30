@@ -185,6 +185,7 @@ curl -sS http://127.0.0.1:8787/sessions \
     "repoProvider": "github",
     "repoOwner": "local",
     "repoName": "workspace",
+    "userId": "local-user",
     "title": "Local aw-gateway smoke"
   }'
 ```
@@ -195,6 +196,7 @@ Then post a prompt using the returned `sessionId`:
 curl -sS http://127.0.0.1:8787/sessions/$SESSION_ID/prompt \
   -H 'Content-Type: application/json' \
   -d '{
+    "authorId": "local-user",
     "content": "Say hello from the local sandbox runtime."
   }'
 ```

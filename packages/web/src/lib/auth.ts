@@ -3,8 +3,11 @@ import CredentialsProvider from "next-auth/providers/credentials";
 import GitHubProvider from "next-auth/providers/github";
 import type { GithubEmail, GithubProfile } from "next-auth/providers/github";
 import { checkAccessAllowed, parseAllowlist, parseBooleanEnv } from "./access-control";
+import { buildLocalUserIdentity } from "./local-users";
 
-const LOCAL_AUTH_MODE = process.env.OI_WEB_AUTH_MODE === "local";
+const LOCAL_CREDENTIALS_AUTH_MODE = process.env.OI_WEB_AUTH_MODE === "local";
+const LOCAL_USERS_AUTH_MODE = process.env.OI_WEB_AUTH_MODE === "local-users";
+const LOCAL_AUTH_MODE = LOCAL_CREDENTIALS_AUTH_MODE || LOCAL_USERS_AUTH_MODE;
 const LOCAL_AUTH_PROVIDER_ID = "credentials";
 const LOCAL_USER_ID = process.env.OI_LOCAL_USER_ID || "local-user";
 const LOCAL_USER_NAME = process.env.OI_LOCAL_USER_NAME || "Local user";
@@ -57,12 +60,37 @@ export const authOptions: NextAuthOptions = {
     ? [
         CredentialsProvider({
           name: "Local",
-          credentials: {},
-          async authorize() {
+          credentials: LOCAL_USERS_AUTH_MODE
+            ? {
+                username: { label: "Username", type: "text" },
+                name: { label: "Display name", type: "text" },
+                email: { label: "Email", type: "email" },
+              }
+            : {},
+          async authorize(credentials) {
+            if (LOCAL_USERS_AUTH_MODE) {
+              try {
+                const identity = buildLocalUserIdentity({
+                  username: credentials?.username ?? "",
+                  name: credentials?.name,
+                  email: credentials?.email,
+                });
+                return {
+                  id: identity.id,
+                  name: identity.name,
+                  email: identity.email,
+                  login: identity.login,
+                };
+              } catch {
+                return null;
+              }
+            }
+
             return {
               id: LOCAL_USER_ID,
               name: LOCAL_USER_NAME,
               email: LOCAL_USER_EMAIL,
+              login: LOCAL_USER_ID,
             };
           },
         }),
@@ -109,10 +137,11 @@ export const authOptions: NextAuthOptions = {
       }
       return true;
     },
-    async jwt({ token, account, profile }) {
+    async jwt({ token, account, profile, user }) {
       if (account?.provider === LOCAL_AUTH_PROVIDER_ID) {
-        token.githubUserId = LOCAL_USER_ID;
-        token.githubLogin = LOCAL_USER_ID;
+        token.githubUserId = user?.id ?? LOCAL_USER_ID;
+        token.githubLogin =
+          (user as { login?: string } | undefined)?.login ?? user?.id ?? LOCAL_USER_ID;
         return token;
       }
 

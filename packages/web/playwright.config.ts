@@ -53,11 +53,8 @@ export default defineConfig({
       timeout: 240_000,
       reuseExistingServer: !process.env.CI,
       env: {
-        OI_WEB_AUTH_MODE: "local",
-        NEXT_PUBLIC_OI_WEB_AUTH_MODE: "local",
-        OI_LOCAL_USER_ID: "playwright-user",
-        OI_LOCAL_USER_NAME: "Playwright User",
-        OI_LOCAL_USER_EMAIL: "playwright@example.test",
+        OI_WEB_AUTH_MODE: "local-users",
+        NEXT_PUBLIC_OI_WEB_AUTH_MODE: "local-users",
         NEXTAUTH_URL: webUrl,
         NEXTAUTH_SECRET: "playwright-local-secret",
         INTERNAL_CALLBACK_SECRET: "playwright-internal-secret",

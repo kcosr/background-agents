@@ -109,6 +109,7 @@ repo_provider="${OI_SMOKE_REPO_PROVIDER:-github}"
 repo_owner="${OI_SMOKE_REPO_OWNER:-local}"
 repo_name="${OI_SMOKE_REPO_NAME:-workspace}"
 repo_branch="${OI_SMOKE_REPO_BRANCH:-main}"
+smoke_user_id="${OI_SMOKE_USER_ID:-local-user}"
 skip_git_sync="${OI_SMOKE_SKIP_GIT_SYNC:-1}"
 smoke_prompt="${OI_SMOKE_PROMPT:-Say hello from the local sandbox runtime.}"
 smoke_model="${OI_SMOKE_MODEL:-}"
@@ -223,6 +224,7 @@ Local aw-gateway smoke plan:
   control URL:        http://127.0.0.1:$control_port
   container control:  http://$container_control_host:$control_port
   repo:               $repo_provider:$repo_owner/$repo_name:$repo_branch
+  user:               $smoke_user_id
   container runtime:  $container_runtime
   container CLI:      $container_cli
   container CLI path: $(command -v "$container_cli" 2>/dev/null || echo missing)
@@ -459,17 +461,18 @@ PY
         \"repoProvider\": \"$repo_provider\",
         \"repoOwner\": \"$repo_owner\",
         \"repoName\": \"$repo_name\",
+        \"userId\": \"$smoke_user_id\",
         \"title\": \"Local aw-gateway smoke\"
       }"
   )"
   session_id="$(printf '%s' "$session_response" | json_field sessionId)"
 
   prompt_payload="$tmp_dir/prompt.json"
-  python3 - "$smoke_prompt" "$smoke_model" >"$prompt_payload" <<'PY'
+  python3 - "$smoke_prompt" "$smoke_model" "$smoke_user_id" >"$prompt_payload" <<'PY'
 import json
 import sys
 
-body = {"content": sys.argv[1]}
+body = {"content": sys.argv[1], "authorId": sys.argv[3]}
 if sys.argv[2]:
     body["model"] = sys.argv[2]
 print(json.dumps(body))

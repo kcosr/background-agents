@@ -27,6 +27,25 @@ Open-Inspect has three relevant layers:
 OpenCode should remain an execution backend inside the sandbox runtime. The control plane should
 continue to speak the Open-Inspect sandbox protocol rather than OpenCode-specific APIs directly.
 
+## Implementation Status
+
+Completed locally:
+
+- `local-users` auth mode in the web app.
+- Stable local IDs such as `local:alice` from username sign-in.
+- Durable participant roles: `owner`, `member`, and `viewer`.
+- Owner-only participant add API and web UI for local members/viewers.
+- Viewer read-only composer behavior in the session UI.
+- Alice/Bob Playwright smoke with two browser contexts against the self-hosted mock sandbox
+  provider.
+- `aw-gateway` dry-run and real HTTP contract smoke through `POST /api/v1/run`.
+
+Remaining for the real container path on this host:
+
+- Build or load `open-inspect/sandbox-runtime:local` into the selected local container runtime.
+- Run `packages/self-hosted-control/scripts/aw-gateway-smoke.sh --run` after the image exists.
+- Run an opt-in real model smoke only after provider credentials are intentionally supplied.
+
 ## Track 1: Temporary Local Multi-User Identity
 
 The fastest way to test collaboration is to add a local credentials mode that lets a tester choose a
@@ -63,7 +82,7 @@ email: bob@example.test
 Expected result:
 
 - Alice and Bob can sign in from separate browser profiles.
-- Opening the same session creates distinct participants.
+- The owner can add another local user to the durable session roster before that user connects.
 - Presence shows both users.
 - Messages are attributed to the correct participant.
 - Both users see the shared event stream in real time.
@@ -120,8 +139,8 @@ Secrets/model credentials:
 2. Add or adjust tests for local-user session identity shape.
 3. Run the web app and self-hosted control plane locally.
 4. Verify Alice/Bob collaboration without depending on a real agent backend.
-5. Build the `aw-gateway` sandbox image.
-6. Run the aw-gateway contract smoke.
+5. Run the aw-gateway contract smoke.
+6. Build or load the `aw-gateway` sandbox image.
 7. Run the full aw-gateway container smoke.
 8. Start a real web session and verify the sandbox connects back.
 9. Send a trivial prompt through the UI.
@@ -130,7 +149,7 @@ Secrets/model credentials:
 ## POC Success Criteria
 
 - Alice and Bob can both sign in as distinct local users.
-- Alice and Bob can join the same session.
+- Alice can add Bob to a session, then Bob can join the same session.
 - Presence, leave, idle/active status, and message attribution are correct.
 - A real sandbox container starts through `aw-gateway`.
 - The sandbox connects back to `self-hosted-control`.
@@ -143,10 +162,11 @@ Secrets/model credentials:
 - Local-users mode is not secure authentication.
 - Internal identity field names may still be GitHub-shaped.
 - There is no provider-neutral identity abstraction yet.
-- Participant roles and read-only behavior need full UI/API hardening.
 - OpenCode remains the assumed backend inside the sandbox runtime.
 - A formal backend adapter interface does not exist yet.
 - Live model-provider credentials and private repo credentials need deployment-specific setup.
+- Full aw-gateway container smoke still requires a built local sandbox image and usable container
+  runtime storage.
 
 ## Longer-Term Direction
 

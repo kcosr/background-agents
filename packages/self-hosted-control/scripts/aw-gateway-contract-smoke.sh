@@ -50,6 +50,7 @@ repo_provider="${OI_SMOKE_REPO_PROVIDER:-github}"
 repo_owner="${OI_SMOKE_REPO_OWNER:-local}"
 repo_name="${OI_SMOKE_REPO_NAME:-workspace}"
 repo_branch="${OI_SMOKE_REPO_BRANCH:-main}"
+smoke_user_id="${OI_SMOKE_USER_ID:-local-user}"
 timeout_seconds="${OI_SMOKE_TIMEOUT_SECONDS:-90}"
 
 require_command() {
@@ -341,6 +342,7 @@ session_response="$(
       \"repoProvider\": \"$repo_provider\",
       \"repoOwner\": \"$repo_owner\",
       \"repoName\": \"$repo_name\",
+      \"userId\": \"$smoke_user_id\",
       \"title\": \"Local aw-gateway contract smoke\"
     }"
 )"
@@ -348,7 +350,7 @@ session_id="$(printf '%s' "$session_response" | json_field sessionId)"
 
 curl -fsS "http://127.0.0.1:$control_port/sessions/$session_id/prompt" \
   -H "Content-Type: application/json" \
-  -d '{"content":"Exercise the aw-gateway adapter locally."}' >/dev/null
+  -d "{\"authorId\":\"$smoke_user_id\",\"content\":\"Exercise the aw-gateway adapter locally.\"}" >/dev/null
 
 deadline=$((SECONDS + timeout_seconds))
 while ((SECONDS < deadline)); do

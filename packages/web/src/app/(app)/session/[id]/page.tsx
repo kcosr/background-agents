@@ -1,6 +1,7 @@
 "use client";
 
 import { useParams, useRouter, useSearchParams } from "next/navigation";
+import { useSession } from "next-auth/react";
 import { mutate } from "swr";
 import useSWRMutation from "swr/mutation";
 import {
@@ -50,6 +51,7 @@ import {
   ErrorIcon,
 } from "@/components/ui/icons";
 import { Combobox, type ComboboxGroup } from "@/components/ui/combobox";
+import { useSessionParticipants } from "@/lib/participants";
 
 type ToolCallEvent = Extract<SandboxEvent, { type: "tool_call" }>;
 import type { SessionItem } from "@/components/session-sidebar";
@@ -186,6 +188,8 @@ function SessionPageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const sessionId = params.id as string;
+  const { data: authSession } = useSession();
+  const { data: sessionParticipants } = useSessionParticipants(sessionId);
 
   const {
     connected,
@@ -306,6 +310,14 @@ function SessionPageContent() {
   const typingTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
   const { enabledModels, enabledModelOptions } = useEnabledModels();
+  const currentAccessRole = useMemo(
+    () =>
+      sessionParticipants?.participants.find(
+        (participant) => participant.userId === authSession?.user?.id
+      )?.role,
+    [authSession?.user?.id, sessionParticipants?.participants]
+  );
+  const canSendPrompts = currentAccessRole !== "viewer";
 
   const handleModelChange = useCallback((model: string) => {
     setSelectedModel(model);
@@ -333,7 +345,7 @@ function SessionPageContent() {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!prompt.trim() || isProcessing) return;
+    if (!prompt.trim() || isProcessing || !canSendPrompts) return;
 
     sendPrompt(prompt, selectedModel, reasoningEffort);
     setPrompt("");
@@ -354,6 +366,7 @@ function SessionPageContent() {
     setPrompt(e.target.value);
 
     // Send typing indicator (debounced)
+    if (!canSendPrompts) return;
     if (typingTimeoutRef.current) {
       clearTimeout(typingTimeoutRef.current);
     }
@@ -397,6 +410,7 @@ function SessionPageContent() {
       sessionId={sessionId}
       selectedMediaArtifactId={selectedMediaArtifactId}
       setSelectedMediaArtifactId={setSelectedMediaArtifactId}
+      canSendPrompts={canSendPrompts}
     />
   );
 }
@@ -435,6 +449,7 @@ function SessionContent({
   sessionId,
   selectedMediaArtifactId,
   setSelectedMediaArtifactId,
+  canSendPrompts,
 }: {
   sessionState: SessionState;
   connected: boolean;
@@ -469,6 +484,7 @@ function SessionContent({
   sessionId: string;
   selectedMediaArtifactId: string | null;
   setSelectedMediaArtifactId: (artifactId: string | null) => void;
+  canSendPrompts: boolean;
 }) {
   const { isOpen, toggle } = useSidebarContext();
   const isBelowLg = useMediaQuery("(max-width: 1023px)");
@@ -1007,8 +1023,15 @@ function SessionContent({
                 value={prompt}
                 onChange={handleInputChange}
                 onKeyDown={handleKeyDown}
-                placeholder={isProcessing ? "Type your next message..." : "Ask or build anything"}
-                className="w-full resize-none bg-transparent px-4 pt-4 pb-12 focus:outline-none text-foreground placeholder:text-secondary-foreground"
+                placeholder={
+                  canSendPrompts
+                    ? isProcessing
+                      ? "Type your next message..."
+                      : "Ask or build anything"
+                    : "Read-only session"
+                }
+                disabled={!canSendPrompts}
+                className="w-full resize-none bg-transparent px-4 pt-4 pb-12 focus:outline-none text-foreground placeholder:text-secondary-foreground disabled:cursor-not-allowed disabled:opacity-70"
                 rows={3}
               />
               {/* Floating action buttons */}
@@ -1016,7 +1039,7 @@ function SessionContent({
                 {isProcessing && prompt.trim() && (
                   <span className="text-xs text-warning">Waiting...</span>
                 )}
-                {isProcessing && (
+                {isProcessing && canSendPrompts && (
                   <button
                     type="button"
                     onClick={stopExecution}
@@ -1028,7 +1051,7 @@ function SessionContent({
                 )}
                 <button
                   type="submit"
-                  disabled={!prompt.trim() || isProcessing}
+                  disabled={!prompt.trim() || isProcessing || !canSendPrompts}
                   className="p-2 text-secondary-foreground hover:text-foreground disabled:opacity-30 disabled:cursor-not-allowed transition"
                   title={
                     isProcessing && prompt.trim()

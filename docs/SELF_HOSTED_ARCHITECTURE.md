@@ -366,8 +366,8 @@ The self-hosted control plane starts with the API subset needed for local operat
 - `POST /sessions/:id/unarchive`
 - `GET /sessions/:id/children`
 - `GET /sessions/:id/participants`
-- `POST /sessions/:id/participants`
-- `POST /sessions/:id/prompt`
+- `POST /sessions/:id/participants` with `requesterUserId`; only owners can add members/viewers
+- `POST /sessions/:id/prompt` with `authorId`; viewers are read-only
 - `POST /sessions/:id/pr`
 - `POST /sessions/:id/ws-token`
 - `GET /sessions/:id/events`

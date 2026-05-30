@@ -40,7 +40,7 @@ export type EventType =
   | "push_complete"
   | "push_error"
   | "user_message";
-export type ParticipantRole = "owner" | "member";
+export type ParticipantRole = "owner" | "member" | "viewer";
 export type ScmProvider = "github" | "gitlab" | "bitbucket";
 export type SpawnSource =
   | "user"

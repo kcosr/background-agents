@@ -12,6 +12,7 @@ import {
   TunnelUrlsSection,
 } from "./sidebar";
 import { ChildSessionsSection } from "./sidebar/child-sessions-section";
+import { ParticipantAccessSection } from "./sidebar/participant-access-section";
 import { TerminalIcon, LinkIcon } from "@/components/ui/icons";
 import { buildAuthenticatedUrl } from "@/lib/urls";
 import { extractLatestTasks } from "@/lib/tasks";
@@ -71,6 +72,10 @@ export function SessionRightSidebarContent({
       {/* Participants */}
       <div className="px-4 py-4 border-b border-border-muted">
         <ParticipantsSection participants={participants} />
+      </div>
+
+      <div className="px-4 py-4 border-b border-border-muted">
+        <ParticipantAccessSection sessionId={sessionId} />
       </div>
 
       {/* Metadata */}
