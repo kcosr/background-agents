@@ -1,7 +1,7 @@
 use std::{collections::HashMap, sync::Arc};
 
 use serde_json::{Value, json};
-use tokio::sync::{RwLock, broadcast, mpsc};
+use tokio::sync::{RwLock, broadcast, mpsc, oneshot};
 use uuid::Uuid;
 
 use crate::{
@@ -63,6 +63,7 @@ impl SessionManager {
             rx,
             broadcast_tx,
             sandbox_tx: None,
+            active_participants: HashMap::new(),
         };
         tokio::spawn(actor.run());
         actors.insert(session_id.to_string(), handle.clone());
@@ -125,6 +126,24 @@ impl SessionActorHandle {
         self.tx.send(ActorCommand::Stop).await?;
         Ok(())
     }
+
+    pub async fn participant_connected(
+        &self,
+        participant: ParticipantPresence,
+    ) -> anyhow::Result<Vec<ParticipantPresence>> {
+        let (reply, receiver) = oneshot::channel();
+        self.tx
+            .send(ActorCommand::ParticipantConnected { participant, reply })
+            .await?;
+        receiver.await.map_err(Into::into)
+    }
+
+    pub async fn participant_disconnected(&self, participant_id: String) -> anyhow::Result<()> {
+        self.tx
+            .send(ActorCommand::ParticipantDisconnected { participant_id })
+            .await?;
+        Ok(())
+    }
 }
 
 enum ActorCommand {
@@ -142,7 +161,20 @@ enum ActorCommand {
     SandboxEvent {
         event: Value,
     },
+    ParticipantConnected {
+        participant: ParticipantPresence,
+        reply: oneshot::Sender<Vec<ParticipantPresence>>,
+    },
+    ParticipantDisconnected {
+        participant_id: String,
+    },
     Stop,
+}
+
+#[derive(Clone)]
+struct ActiveParticipant {
+    participant: ParticipantPresence,
+    connection_count: usize,
 }
 
 struct SessionActor {
@@ -154,6 +186,7 @@ struct SessionActor {
     rx: mpsc::Receiver<ActorCommand>,
     broadcast_tx: broadcast::Sender<ServerMessage>,
     sandbox_tx: Option<mpsc::UnboundedSender<String>>,
+    active_participants: HashMap<String, ActiveParticipant>,
 }
 
 impl SessionActor {
@@ -198,6 +231,15 @@ impl SessionActor {
                     )
                 }
                 ActorCommand::SandboxEvent { event } => self.handle_sandbox_event(event).await,
+                ActorCommand::ParticipantConnected { participant, reply } => {
+                    let participants = self.handle_participant_connected(participant);
+                    let _ = reply.send(participants);
+                    Ok(())
+                }
+                ActorCommand::ParticipantDisconnected { participant_id } => {
+                    self.handle_participant_disconnected(&participant_id);
+                    Ok(())
+                }
                 ActorCommand::Stop => self.send_to_sandbox(json!({ "type": "stop" })).await,
             };
 
@@ -435,6 +477,53 @@ impl SessionActor {
         };
         sender.send(command.to_string())?;
         Ok(())
+    }
+
+    fn handle_participant_connected(
+        &mut self,
+        participant: ParticipantPresence,
+    ) -> Vec<ParticipantPresence> {
+        let entry = self
+            .active_participants
+            .entry(participant.participant_id.clone())
+            .or_insert_with(|| ActiveParticipant {
+                participant: participant.clone(),
+                connection_count: 0,
+            });
+        entry.participant = participant;
+        entry.connection_count += 1;
+        let participants = self.active_presence();
+        self.broadcast(ServerMessage::PresenceUpdate {
+            participants: participants.clone(),
+        });
+        participants
+    }
+
+    fn handle_participant_disconnected(&mut self, participant_id: &str) {
+        let Some(entry) = self.active_participants.get_mut(participant_id) else {
+            return;
+        };
+        entry.connection_count = entry.connection_count.saturating_sub(1);
+        if entry.connection_count == 0 {
+            self.active_participants.remove(participant_id);
+        }
+        self.broadcast(ServerMessage::PresenceUpdate {
+            participants: self.active_presence(),
+        });
+    }
+
+    fn active_presence(&self) -> Vec<ParticipantPresence> {
+        let mut participants = self
+            .active_participants
+            .values()
+            .map(|entry| entry.participant.clone())
+            .collect::<Vec<_>>();
+        participants.sort_by(|left, right| {
+            left.last_seen
+                .cmp(&right.last_seen)
+                .then_with(|| left.participant_id.cmp(&right.participant_id))
+        });
+        participants
     }
 
     fn broadcast(&self, message: ServerMessage) {

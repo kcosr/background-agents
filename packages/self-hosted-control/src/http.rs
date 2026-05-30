@@ -1380,6 +1380,7 @@ async fn client_socket(state: AppState, session_id: String, socket: WebSocket) {
         let _ = sender.close().await;
         return;
     };
+    let subscribed_id = participant.participant_id.clone();
     let artifacts = state.database.artifacts(&session_id).unwrap_or_default();
     let (events, has_more, cursor) = state
         .database
@@ -1391,7 +1392,7 @@ async fn client_socket(state: AppState, session_id: String, socket: WebSocket) {
         state: session_state,
         artifacts,
         participant_id,
-        participant,
+        participant: participant.clone(),
         replay: EventReplay {
             events,
             has_more,
@@ -1402,7 +1403,10 @@ async fn client_socket(state: AppState, session_id: String, socket: WebSocket) {
     if send_server_message(&mut sender, &subscribed).await.is_err() {
         return;
     }
-    let participants = state.database.participants(&session_id).unwrap_or_default();
+    let participants = actor
+        .participant_connected(participant)
+        .await
+        .unwrap_or_default();
     let _ = send_server_message(&mut sender, &ServerMessage::PresenceSync { participants }).await;
 
     let mut broadcast_rx = actor.subscribe();
@@ -1452,6 +1456,7 @@ async fn client_socket(state: AppState, session_id: String, socket: WebSocket) {
             }
         }
     }
+    let _ = actor.participant_disconnected(subscribed_id).await;
 }
 
 async fn sandbox_ws(
@@ -2482,6 +2487,22 @@ mod tests {
             axum::serve(listener, app).await.unwrap();
         });
         (format!("ws://{addr}"), handle)
+    }
+
+    async fn next_ws_json(
+        ws: &mut tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+    ) -> Value {
+        let message = tokio::time::timeout(std::time::Duration::from_secs(5), ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let TungsteniteMessage::Text(text) = message else {
+            panic!("expected text frame");
+        };
+        serde_json::from_str(&text).unwrap()
     }
 
     #[derive(Debug)]
@@ -3813,6 +3834,83 @@ mod tests {
         assert_eq!(payload["type"], "subscribed");
         assert_eq!(payload["sessionId"], session_id);
         assert_eq!(payload["replay"]["events"].as_array().unwrap().len(), 0);
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn browser_websocket_broadcasts_presence_updates() {
+        let state = test_state();
+        let (session_id, participant_id) = create_test_session(&state.database);
+        let token_1 = state
+            .database
+            .create_ws_token(&session_id, &participant_id)
+            .unwrap();
+        let participant_2 = state
+            .database
+            .upsert_participant(
+                &session_id,
+                ParticipantInput {
+                    user_id: "user-2".into(),
+                    scm_user_id: None,
+                    scm_login: Some("second".into()),
+                    scm_name: Some("Second User".into()),
+                    scm_email: None,
+                    avatar_url: None,
+                },
+            )
+            .unwrap();
+        let token_2 = state
+            .database
+            .create_ws_token(&session_id, &participant_2)
+            .unwrap();
+        let app = build_router(state);
+        let (base_url, server) = serve_live_app(app).await;
+
+        let (mut ws_1, _) = connect_async(format!("{base_url}/sessions/{session_id}/ws"))
+            .await
+            .unwrap();
+        ws_1.send(TungsteniteMessage::Text(
+            json!({
+                "type": "subscribe",
+                "token": token_1,
+                "clientId": "client-1"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(next_ws_json(&mut ws_1).await["type"], "subscribed");
+        let sync = next_ws_json(&mut ws_1).await;
+        assert_eq!(sync["type"], "presence_sync");
+        assert_eq!(sync["participants"].as_array().unwrap().len(), 1);
+
+        let (mut ws_2, _) = connect_async(format!("{base_url}/sessions/{session_id}/ws"))
+            .await
+            .unwrap();
+        ws_2.send(TungsteniteMessage::Text(
+            json!({
+                "type": "subscribe",
+                "token": token_2,
+                "clientId": "client-2"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(next_ws_json(&mut ws_2).await["type"], "subscribed");
+        assert_eq!(next_ws_json(&mut ws_2).await["type"], "presence_sync");
+
+        let update = next_ws_json(&mut ws_1).await;
+        assert_eq!(update["type"], "presence_update");
+        assert_eq!(update["participants"].as_array().unwrap().len(), 2);
+
+        ws_2.close(None).await.unwrap();
+        let update = next_ws_json(&mut ws_1).await;
+        assert_eq!(update["type"], "presence_update");
+        assert_eq!(update["participants"].as_array().unwrap().len(), 1);
 
         server.abort();
     }

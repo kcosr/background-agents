@@ -136,6 +136,7 @@ Deliverables:
   GitLab API base URLs
 - normalized local Microsoft Teams ingress
 - Teams Bot Framework-style activity route with local shared-secret verification
+- Teams adapter package with Bot Framework JWT validation, repo routing, and reply delivery seams
 - optional Teams callback hook for dummy/local smoke coverage
 - durable integration-event storage in SQLite
 - optional Slack/Linear self-hosted adapters
@@ -145,7 +146,8 @@ Exit criteria:
 - bot integrations create sessions through the same durable API as the web app
 - raw inbound integration payloads are persisted locally
 - GitLab callbacks are mock-tested locally and disabled by default
-- Teams callback shape is mock-tested locally, with full Bot Framework auth delegated to an adapter
+- Teams callback shape and adapter Bot Framework auth are mock-tested locally with fake JWKS and
+  dummy connector APIs
 
 ## Migration Rules
 
@@ -196,6 +198,8 @@ Implemented:
 - Teams Bot Framework-style activity route with shared-secret verification and explicit repo routing
 - optional dummy Teams callback hook
 - Teams duplicate delivery idempotency for successful activity/message IDs
+- Teams adapter package with local-test auth, Bot Framework JWT validation, repo mapping, control
+  plane forwarding, and Bot Framework reply calls
 - mocked local sandbox provider
 - contract-tested `aw-gateway` HTTP adapter with target/session id/bearer auth support
 - local `aw-gateway` Open-Inspect sandbox image and target config examples
@@ -211,6 +215,7 @@ Not implemented yet:
 - hosted PR/MR API creation
 - full GitLab App/OAuth installation management; private GitLab uses configured URLs and repo/global
   tokens today
-- full Microsoft Teams app manifest, Entra ID/Bot Framework JWT validation, token acquisition, and
-  proactive-message delivery
+- full Microsoft Teams app manifest packaging/upload and live tenant smoke testing
+- Microsoft Graph proactive app installation support, if direct Bot Framework conversation replies
+  are not sufficient
 - manual end-to-end aw-gateway container smoke test

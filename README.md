@@ -118,6 +118,7 @@ built for internal use where all employees are trusted and have access to compan
 | [slack-bot](packages/slack-bot)         | Slack integration (sessions from messages)  |
 | [github-bot](packages/github-bot)       | GitHub integration (auto-review, @mention)  |
 | [linear-bot](packages/linear-bot)       | Linear integration (issue → coding session) |
+| [teams-bot](packages/teams-bot)         | Teams adapter for self-hosted ingress       |
 | [shared](packages/shared)               | Shared types and utilities                  |
 
 ## Getting Started

@@ -60,18 +60,33 @@ The self-hosted control plane exposes a durable local activity route:
 POST /integrations/teams/activities
 ```
 
-This route is intentionally not the public Microsoft Bot Framework endpoint. Put a small Teams bot
-adapter in front of it. The adapter should own Microsoft-specific concerns and forward normalized
-activity JSON to the control plane.
+This route is intentionally not the public Microsoft Bot Framework endpoint. Put the Teams bot
+adapter in `packages/teams-bot` in front of it. The adapter owns Microsoft-specific concerns and
+forwards normalized activity JSON to the control plane.
 
 Adapter responsibilities:
 
 - receive Microsoft Bot Framework activities at the public bot messaging endpoint
-- validate Bot Framework/Entra ID request authentication
+- validate Bot Framework request JWTs with Microsoft OpenID/JWKS metadata
 - resolve or require a repository mapping
 - forward message activities to `/integrations/teams/activities`
 - store or pass through conversation references for replies/proactive messages
 - acquire Microsoft/Bot Framework tokens when sending production replies
+
+The adapter exposes:
+
+```text
+GET  /health
+POST /api/messages
+POST /callbacks/session-started
+```
+
+Register `/api/messages` as the Teams bot messaging endpoint. Point the self-hosted control plane
+callback to the adapter callback route:
+
+```bash
+export OI_TEAMS_CALLBACK_URL=https://YOUR-TEAMS-ADAPTER/callbacks/session-started
+```
 
 The local route accepts shared-secret auth for private network adapter calls:
 
@@ -92,7 +107,17 @@ X-Open-Inspect-Teams-Secret: $OI_TEAMS_ACTIVITY_SECRET
 ```
 
 Teams messages must identify a target repository because Teams conversations do not inherently map
-to a source-control repo. The supported local shape is:
+to a source-control repo. The adapter first honors `channelData.openInspect.repo`; if it is absent,
+it resolves `TEAMS_REPO_MAPPINGS_JSON` keys in this order:
+
+- `team:<team-id>`
+- `channel:<channel-id>`
+- `conversation:<conversation-id>`
+- `default`
+
+It then falls back to `TEAMS_DEFAULT_REPO`.
+
+The supported local activity shape is:
 
 ```json
 {
@@ -110,14 +135,24 @@ to a source-control repo. The supported local shape is:
 }
 ```
 
-For local callback smoke tests, set:
+Configure the adapter with:
 
 ```bash
-export OI_TEAMS_CALLBACK_URL=http://127.0.0.1:9000/teams-callback
+export CONTROL_PLANE_URL=https://YOUR-SELF-HOSTED-CONTROL
+export OI_TEAMS_ACTIVITY_SECRET="$(openssl rand -hex 32)"
+export MICROSOFT_APP_ID=00000000-0000-0000-0000-000000000000
+export MICROSOFT_APP_PASSWORD=bot-framework-client-secret
+export TEAMS_REPO_MAPPINGS_JSON='{"team:team-id":"gitlab:platform/service"}'
 ```
 
-That callback is not production Bot Framework delivery. It exists so tests can verify the reply
-payload shape without Microsoft credentials.
+For credential-free local adapter tests, set:
+
+```bash
+export TEAMS_LOCAL_TEST_SECRET=local-adapter-secret
+```
+
+When this local-test secret is set, the adapter accepts the local bearer/header secret instead of
+Microsoft JWTs. Do not use that mode for internet-facing production traffic.
 
 Teams retries are safe for successful deliveries: when the same activity ID is received again, the
 daemon returns the existing integration event and session instead of spawning another session.
@@ -159,6 +194,7 @@ available:
 - choose whether GitLab callback failures should fail webhook delivery or only audit a failed
   provider operation
 - build/deploy the Teams adapter public endpoint
-- validate Bot Framework JWTs in the Teams adapter
 - package and upload the Teams app manifest
-- implement production Bot Framework replies/proactive messages
+- run a live Teams app smoke test with a real tenant, app ID, and bot secret
+- choose whether proactive delivery needs Microsoft Graph app installation support beyond direct Bot
+  Framework conversation replies

@@ -318,11 +318,12 @@ Teams ingress starts as a normalized local endpoint:
 - optional dummy/local callback through `OI_TEAMS_CALLBACK_URL`
 - idempotent duplicate delivery handling through the Teams activity/message ID
 
-Full Microsoft Entra ID/Bot Framework JWT validation, bot registration, token acquisition, and
-proactive-message delivery stay in a thin adapter in front of this route. Default tests exercise the
-activity parsing and callback shape with dummy local APIs. Slack and Linear workers should not be
-ported first; future adapters should use the same durable integration-event table and local session
-creation path.
+Microsoft Entra ID/Bot Framework JWT validation, Bot Framework token acquisition, and direct
+conversation replies live in the thin `packages/teams-bot` adapter in front of this route. Teams app
+registration, app manifest upload, and tenant-level proactive installation are deployment concerns
+outside the local daemon. Default tests exercise the adapter and control-plane routes with dummy
+local APIs and fake JWKS metadata. Slack and Linear workers should not be ported first; future
+adapters should use the same durable integration-event table and local session creation path.
 
 ## Local API Surface
 
