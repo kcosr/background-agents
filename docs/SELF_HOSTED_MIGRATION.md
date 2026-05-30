@@ -84,6 +84,7 @@ Exit criteria:
 - prompts flow through the browser WebSocket
 - events stream back to the session page
 - repo settings use `/api/repos/:provider/:owner/:name/...` proxy routes
+- participant membership and role APIs gate self-hosted session access
 
 ## Phase 4: Git Operations
 
@@ -190,6 +191,8 @@ Implemented:
 - browser WebSocket subscribe, prompt, ping, history replay
 - active participant presence, leave events, presence status updates, and typing-triggered sandbox
   warm-up
+- durable participant list/add APIs, WebSocket token membership checks, and owner/member/viewer role
+  enforcement for local session actions
 - sandbox WebSocket authentication, command dispatch, event ingest, and ACK response
 - durable integration-event table
 - normalized local GitLab ingress route that creates sessions and enqueues prompts

@@ -115,6 +115,44 @@ impl TryFrom<&str> for SandboxStatus {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ParticipantRole {
+    Owner,
+    Member,
+    Viewer,
+}
+
+impl Default for ParticipantRole {
+    fn default() -> Self {
+        Self::Member
+    }
+}
+
+impl std::fmt::Display for ParticipantRole {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let value = match self {
+            Self::Owner => "owner",
+            Self::Member => "member",
+            Self::Viewer => "viewer",
+        };
+        f.write_str(value)
+    }
+}
+
+impl TryFrom<&str> for ParticipantRole {
+    type Error = String;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        match value {
+            "owner" => Ok(Self::Owner),
+            "member" => Ok(Self::Member),
+            "viewer" => Ok(Self::Viewer),
+            other => Err(format!("invalid participant role: {other}")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateSessionRequest {
     pub repo_provider: ScmProviderKind,
@@ -260,6 +298,20 @@ pub struct ParticipantPresence {
     pub last_seen: i64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ParticipantRecord {
+    pub id: String,
+    pub user_id: String,
+    pub scm_user_id: Option<String>,
+    pub scm_login: Option<String>,
+    pub scm_name: Option<String>,
+    pub scm_email: Option<String>,
+    pub avatar_url: Option<String>,
+    pub role: ParticipantRole,
+    pub joined_at: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(
     tag = "type",
@@ -392,8 +444,10 @@ pub struct WsTokenRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct WsTokenResponse {
     pub token: String,
+    pub participant_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

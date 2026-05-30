@@ -26,8 +26,8 @@ use crate::{
     },
     models::{
         ClientMessage, CreateSessionRequest, CreateSessionResponse, EventReplay,
-        ListSessionsResponse, PromptRequest, ServerMessage, SessionStatus, WsTokenRequest,
-        WsTokenResponse,
+        ListSessionsResponse, ParticipantRecord, ParticipantRole, PromptRequest, ServerMessage,
+        SessionStatus, WsTokenRequest, WsTokenResponse,
     },
     scm::{
         CreateChangeRequest, ScmConfig, create_change_request_artifact,
@@ -90,6 +90,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/sessions/{id}/archive", post(archive_session))
         .route("/sessions/{id}/unarchive", post(unarchive_session))
         .route("/sessions/{id}/children", get(list_children))
+        .route(
+            "/sessions/{id}/participants",
+            get(list_participants).post(add_participant),
+        )
         .route("/sessions/{id}/prompt", post(post_prompt))
         .route("/sessions/{id}/pr", post(create_change_request))
         .route("/sessions/{id}/ws-token", post(ws_token))
@@ -910,7 +914,27 @@ async fn get_session(
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct UpdateTitleRequest {
+    user_id: String,
     title: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UserActionRequest {
+    user_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AddParticipantRequest {
+    requester_user_id: String,
+    user_id: String,
+    role: Option<ParticipantRole>,
+    scm_user_id: Option<String>,
+    scm_login: Option<String>,
+    scm_name: Option<String>,
+    scm_email: Option<String>,
+    avatar_url: Option<String>,
 }
 
 async fn update_session_title(
@@ -918,6 +942,7 @@ async fn update_session_title(
     Path(session_id): Path<String>,
     Json(request): Json<UpdateTitleRequest>,
 ) -> Result<Json<Value>, ApiError> {
+    require_owner(&state.database, &session_id, &request.user_id)?;
     let title = normalize_session_title(&request.title)?;
     if !state.database.update_session_title(&session_id, &title)? {
         return Err(ApiError::not_found("session not found"));
@@ -928,7 +953,9 @@ async fn update_session_title(
 async fn archive_session(
     State(state): State<AppState>,
     Path(session_id): Path<String>,
+    Json(request): Json<UserActionRequest>,
 ) -> Result<Json<Value>, ApiError> {
+    require_owner(&state.database, &session_id, &request.user_id)?;
     if !state
         .database
         .update_session_status(&session_id, SessionStatus::Archived)?
@@ -941,7 +968,9 @@ async fn archive_session(
 async fn unarchive_session(
     State(state): State<AppState>,
     Path(session_id): Path<String>,
+    Json(request): Json<UserActionRequest>,
 ) -> Result<Json<Value>, ApiError> {
+    require_owner(&state.database, &session_id, &request.user_id)?;
     if !state
         .database
         .update_session_status(&session_id, SessionStatus::Active)?
@@ -962,6 +991,50 @@ async fn list_children(
     })))
 }
 
+async fn list_participants(
+    State(state): State<AppState>,
+    Path(session_id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    require_session_exists(&state.database, &session_id)
+        .map_err(|_| ApiError::not_found("session not found"))?;
+    Ok(Json(json!({
+        "participants": state.database.participant_records(&session_id)?,
+    })))
+}
+
+async fn add_participant(
+    State(state): State<AppState>,
+    Path(session_id): Path<String>,
+    Json(request): Json<AddParticipantRequest>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    require_owner(&state.database, &session_id, &request.requester_user_id)?;
+    let role = request.role.unwrap_or(ParticipantRole::Member);
+    let participant_id = state.database.upsert_participant_with_role(
+        &session_id,
+        ParticipantInput {
+            user_id: request.user_id,
+            scm_user_id: request.scm_user_id,
+            scm_login: request.scm_login,
+            scm_name: request.scm_name,
+            scm_email: request.scm_email,
+            avatar_url: request.avatar_url,
+        },
+        role,
+    )?;
+    let participant = state
+        .database
+        .participant_by_id(&session_id, &participant_id)?
+        .ok_or_else(|| ApiError::not_found("participant not found"))?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "id": participant_id,
+            "status": "added",
+            "participant": participant,
+        })),
+    ))
+}
+
 async fn post_prompt(
     State(state): State<AppState>,
     Path(session_id): Path<String>,
@@ -969,22 +1042,14 @@ async fn post_prompt(
 ) -> Result<Json<Value>, ApiError> {
     require_session_exists(&state.database, &session_id)
         .map_err(|_| ApiError::not_found("session not found"))?;
-    let participant_id = state.database.upsert_participant(
-        &session_id,
-        ParticipantInput {
-            user_id: request
-                .author_id
-                .unwrap_or_else(|| "local-user".to_string()),
-            scm_user_id: None,
-            scm_login: None,
-            scm_name: None,
-            scm_email: None,
-            avatar_url: None,
-        },
-    )?;
+    let author_id = request
+        .author_id
+        .as_deref()
+        .ok_or_else(|| ApiError::bad_request_msg("authorId is required"))?;
+    let participant_record = require_member_or_owner(&state.database, &session_id, author_id)?;
     let participant = state
         .database
-        .participant_presence(&participant_id)?
+        .participant_presence(&participant_record.id)?
         .ok_or(ApiError::not_found("participant not found"))?;
     let actor = state
         .sessions
@@ -1067,21 +1132,36 @@ async fn ws_token(
 ) -> Result<Json<WsTokenResponse>, ApiError> {
     require_session_exists(&state.database, &session_id)
         .map_err(|_| ApiError::not_found("session not found"))?;
-    let participant_id = state.database.upsert_participant(
-        &session_id,
-        ParticipantInput {
-            user_id: request.user_id,
-            scm_user_id: request.scm_user_id,
-            scm_login: request.scm_login,
-            scm_name: request.scm_name,
-            scm_email: request.scm_email,
-            avatar_url: None,
-        },
-    )?;
+    let existing = state
+        .database
+        .participant_by_user_id(&session_id, &request.user_id)?;
+    let participant_id = match existing {
+        Some(participant) => {
+            state.database.upsert_participant(
+                &session_id,
+                ParticipantInput {
+                    user_id: request.user_id,
+                    scm_user_id: request.scm_user_id,
+                    scm_login: request.scm_login,
+                    scm_name: request.scm_name,
+                    scm_email: request.scm_email,
+                    avatar_url: None,
+                },
+            )?;
+            participant.id
+        }
+        None => {
+            return Err(ApiError {
+                status: StatusCode::FORBIDDEN,
+                message: "Not authorized to join this session".to_string(),
+            });
+        }
+    };
     Ok(Json(WsTokenResponse {
         token: state
             .database
             .create_ws_token(&session_id, &participant_id)?,
+        participant_id,
     }))
 }
 
@@ -1380,6 +1460,14 @@ async fn client_socket(state: AppState, session_id: String, socket: WebSocket) {
         let _ = sender.close().await;
         return;
     };
+    let Ok(Some(participant_record)) = state
+        .database
+        .participant_by_id(&session_id, &participant_id)
+    else {
+        let _ = sender.close().await;
+        return;
+    };
+    let can_interact = participant_can_interact(&participant_record);
     let subscribed_id = participant.participant_id.clone();
     let artifacts = state.database.artifacts(&session_id).unwrap_or_default();
     let (events, has_more, cursor) = state
@@ -1420,12 +1508,24 @@ async fn client_socket(state: AppState, session_id: String, socket: WebSocket) {
                             let _ = send_server_message(&mut sender, &ServerMessage::Pong { timestamp: crate::db::now_ms() }).await;
                         }
                         Ok(ClientMessage::Prompt { content, model, reasoning_effort, attachments }) => {
-                            if let Ok(Some(current)) = state.database.participant_presence(&subscribed_participant_id(&subscribed)) {
+                            if !can_interact {
+                                let _ = send_server_message(&mut sender, &ServerMessage::Error {
+                                    code: "forbidden".into(),
+                                    message: "Viewer participants cannot send prompts".into(),
+                                }).await;
+                            } else if let Ok(Some(current)) = state.database.participant_presence(&subscribed_participant_id(&subscribed)) {
                                 let _ = actor.enqueue_prompt(content, model, reasoning_effort, current, attachments).await;
                             }
                         }
                         Ok(ClientMessage::Stop) => {
-                            let _ = actor.stop().await;
+                            if !can_interact {
+                                let _ = send_server_message(&mut sender, &ServerMessage::Error {
+                                    code: "forbidden".into(),
+                                    message: "Viewer participants cannot stop sessions".into(),
+                                }).await;
+                            } else {
+                                let _ = actor.stop().await;
+                            }
                         }
                         Ok(ClientMessage::FetchHistory { cursor, limit }) => {
                             let limit = limit.unwrap_or(200).min(500);
@@ -1434,7 +1534,9 @@ async fn client_socket(state: AppState, session_id: String, socket: WebSocket) {
                             }
                         }
                         Ok(ClientMessage::Typing) => {
-                            let _ = actor.typing().await;
+                            if can_interact {
+                                let _ = actor.typing().await;
+                            }
                         }
                         Ok(ClientMessage::Presence { status, .. }) => {
                             let _ = actor.participant_presence(subscribed_id.clone(), status).await;
@@ -2387,6 +2489,58 @@ fn require_secret_cipher(state: &AppState) -> Result<&SecretCipher, ApiError> {
     })
 }
 
+fn require_participant(
+    database: &Database,
+    session_id: &str,
+    user_id: &str,
+) -> Result<ParticipantRecord, ApiError> {
+    require_session_exists(database, session_id)
+        .map_err(|_| ApiError::not_found("session not found"))?;
+    database
+        .participant_by_user_id(session_id, user_id)?
+        .ok_or_else(|| ApiError {
+            status: StatusCode::FORBIDDEN,
+            message: "Not authorized for this session".to_string(),
+        })
+}
+
+fn require_owner(
+    database: &Database,
+    session_id: &str,
+    user_id: &str,
+) -> Result<ParticipantRecord, ApiError> {
+    let participant = require_participant(database, session_id, user_id)?;
+    if participant.role != ParticipantRole::Owner {
+        return Err(ApiError {
+            status: StatusCode::FORBIDDEN,
+            message: "Owner role is required for this session action".to_string(),
+        });
+    }
+    Ok(participant)
+}
+
+fn require_member_or_owner(
+    database: &Database,
+    session_id: &str,
+    user_id: &str,
+) -> Result<ParticipantRecord, ApiError> {
+    let participant = require_participant(database, session_id, user_id)?;
+    if !participant_can_interact(&participant) {
+        return Err(ApiError {
+            status: StatusCode::FORBIDDEN,
+            message: "Viewer participants cannot modify this session".to_string(),
+        });
+    }
+    Ok(participant)
+}
+
+fn participant_can_interact(participant: &ParticipantRecord) -> bool {
+    matches!(
+        participant.role,
+        ParticipantRole::Owner | ParticipantRole::Member
+    )
+}
+
 impl From<anyhow::Error> for ApiError {
     fn from(value: anyhow::Error) -> Self {
         Self {
@@ -3254,6 +3408,7 @@ mod tests {
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(
                         json!({
+                            "userId": "user-1",
                             "title": " Updated title "
                         })
                         .to_string(),
@@ -3277,7 +3432,8 @@ mod tests {
                 Request::builder()
                     .method("POST")
                     .uri(format!("/sessions/{session_id}/archive"))
-                    .body(Body::empty())
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(json!({ "userId": "user-1" }).to_string()))
                     .unwrap(),
             )
             .await
@@ -3294,7 +3450,8 @@ mod tests {
                 Request::builder()
                     .method("POST")
                     .uri(format!("/sessions/{session_id}/unarchive"))
-                    .body(Body::empty())
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(json!({ "userId": "user-1" }).to_string()))
                     .unwrap(),
             )
             .await
@@ -3318,6 +3475,175 @@ mod tests {
         let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
         let value: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(value["children"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn participant_routes_list_add_and_enforce_owner() {
+        let state = test_state();
+        let (session_id, _) = create_test_session(&state.database);
+        let app = build_router(state.clone());
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/sessions/{session_id}/participants"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        let value: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["participants"].as_array().unwrap().len(), 1);
+        assert_eq!(value["participants"][0]["role"], "owner");
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/sessions/{session_id}/participants"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({
+                            "requesterUserId": "user-1",
+                            "userId": "viewer-1",
+                            "role": "viewer",
+                            "scmName": "Viewer One"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        let value: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["participant"]["role"], "viewer");
+        assert_eq!(value["participant"]["scmName"], "Viewer One");
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/sessions/{session_id}/participants"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({
+                            "requesterUserId": "viewer-1",
+                            "userId": "viewer-2",
+                            "role": "viewer"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn participant_roles_gate_session_actions_and_tokens() {
+        let state = test_state();
+        let (session_id, _) = create_test_session(&state.database);
+        let viewer_id = state
+            .database
+            .upsert_participant_with_role(
+                &session_id,
+                ParticipantInput {
+                    user_id: "viewer-1".into(),
+                    scm_user_id: None,
+                    scm_login: Some("viewer".into()),
+                    scm_name: Some("Viewer".into()),
+                    scm_email: None,
+                    avatar_url: None,
+                },
+                ParticipantRole::Viewer,
+            )
+            .unwrap();
+        let app = build_router(state.clone());
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/sessions/{session_id}/ws-token"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({
+                            "userId": "viewer-1",
+                            "scmLogin": "viewer",
+                            "scmName": "Viewer"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        let value: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["participantId"], viewer_id);
+        assert!(value["token"].as_str().unwrap().len() > 10);
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/sessions/{session_id}/ws-token"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(json!({ "userId": "stranger" }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/sessions/{session_id}/prompt"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({
+                            "authorId": "viewer-1",
+                            "content": "read-only users cannot prompt"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/sessions/{session_id}/title"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({
+                            "userId": "viewer-1",
+                            "title": "Viewer title"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
     }
 
     #[tokio::test]
@@ -4104,6 +4430,67 @@ mod tests {
         .unwrap();
 
         assert_eq!(next_ws_json(&mut ws).await["type"], "sandbox_warming");
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn browser_viewer_can_subscribe_but_not_prompt() {
+        let state = test_state();
+        let (session_id, _) = create_test_session(&state.database);
+        let viewer_id = state
+            .database
+            .upsert_participant_with_role(
+                &session_id,
+                ParticipantInput {
+                    user_id: "viewer-1".into(),
+                    scm_user_id: None,
+                    scm_login: Some("viewer".into()),
+                    scm_name: Some("Viewer".into()),
+                    scm_email: None,
+                    avatar_url: None,
+                },
+                ParticipantRole::Viewer,
+            )
+            .unwrap();
+        let token = state
+            .database
+            .create_ws_token(&session_id, &viewer_id)
+            .unwrap();
+        let app = build_router(state);
+        let (base_url, server) = serve_live_app(app).await;
+
+        let (mut ws, _) = connect_async(format!("{base_url}/sessions/{session_id}/ws"))
+            .await
+            .unwrap();
+        ws.send(TungsteniteMessage::Text(
+            json!({
+                "type": "subscribe",
+                "token": token,
+                "clientId": "viewer-client"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(next_ws_json(&mut ws).await["type"], "subscribed");
+        assert_eq!(next_ws_json(&mut ws).await["type"], "presence_sync");
+
+        ws.send(TungsteniteMessage::Text(
+            json!({
+                "type": "prompt",
+                "content": "try to write"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+
+        let error = next_ws_json(&mut ws).await;
+        assert_eq!(error["type"], "error");
+        assert_eq!(error["code"], "forbidden");
 
         server.abort();
     }

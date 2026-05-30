@@ -84,6 +84,16 @@ identity and attribution, while current active/idle/left state is rebuilt as bro
 Typing messages mirror the cloud control plane behavior by warming/spawning a sandbox when no
 sandbox is connected yet.
 
+Participant rows now carry a durable role:
+
+- `owner`: created with the session; can add participants, rename, archive, and unarchive
+- `member`: can connect, read, prompt, stop, and update their presence
+- `viewer`: can connect, read event history, and update presence, but cannot prompt, stop, warm the
+  sandbox, or mutate session state
+
+WebSocket token creation requires an existing participant row. Additional users are admitted through
+the participant API instead of implicitly joining every session they can name.
+
 ### Sandbox Provider
 
 The self-hosted provider boundary is:
@@ -355,6 +365,8 @@ The self-hosted control plane starts with the API subset needed for local operat
 - `POST /sessions/:id/archive`
 - `POST /sessions/:id/unarchive`
 - `GET /sessions/:id/children`
+- `GET /sessions/:id/participants`
+- `POST /sessions/:id/participants`
 - `POST /sessions/:id/prompt`
 - `POST /sessions/:id/pr`
 - `POST /sessions/:id/ws-token`

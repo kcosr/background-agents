@@ -14,8 +14,8 @@ use uuid::Uuid;
 
 use crate::config::ScmProviderKind;
 use crate::models::{
-    Artifact, EventLogItem, HistoryCursor, ParticipantPresence, SandboxStatus, Session,
-    SessionMessage, SessionState, SessionStatus,
+    Artifact, EventLogItem, HistoryCursor, ParticipantPresence, ParticipantRecord, ParticipantRole,
+    SandboxStatus, Session, SessionMessage, SessionState, SessionStatus,
 };
 use crate::secrets::{EncryptedSecret, SecretCipher, SecretWriteResult};
 
@@ -454,6 +454,24 @@ impl Database {
         session_id: &str,
         input: ParticipantInput,
     ) -> anyhow::Result<String> {
+        self.upsert_participant_inner(session_id, input, None)
+    }
+
+    pub fn upsert_participant_with_role(
+        &self,
+        session_id: &str,
+        input: ParticipantInput,
+        role: ParticipantRole,
+    ) -> anyhow::Result<String> {
+        self.upsert_participant_inner(session_id, input, Some(role))
+    }
+
+    fn upsert_participant_inner(
+        &self,
+        session_id: &str,
+        input: ParticipantInput,
+        role: Option<ParticipantRole>,
+    ) -> anyhow::Result<String> {
         let conn = self.connection.lock().expect("sqlite mutex poisoned");
         let existing = conn
             .query_row(
@@ -470,7 +488,8 @@ impl Database {
                    scm_login = COALESCE(?3, scm_login),
                    scm_name = COALESCE(?4, scm_name),
                    scm_email = COALESCE(?5, scm_email),
-                   avatar_url = COALESCE(?6, avatar_url)
+                   avatar_url = COALESCE(?6, avatar_url),
+                   role = COALESCE(?7, role)
                  WHERE id = ?1",
                 params![
                     id,
@@ -479,6 +498,7 @@ impl Database {
                     input.scm_name,
                     input.scm_email,
                     input.avatar_url,
+                    role.as_ref().map(ToString::to_string),
                 ],
             )?;
             return Ok(id);
@@ -489,7 +509,7 @@ impl Database {
             "INSERT INTO participants(
                 id, session_id, user_id, scm_user_id, scm_login, scm_name, scm_email,
                 avatar_url, role, joined_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'member', ?9)",
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 id,
                 session_id,
@@ -499,10 +519,53 @@ impl Database {
                 input.scm_name,
                 input.scm_email,
                 input.avatar_url,
+                role.unwrap_or_default().to_string(),
                 now_ms(),
             ],
         )?;
         Ok(id)
+    }
+
+    pub fn participant_by_user_id(
+        &self,
+        session_id: &str,
+        user_id: &str,
+    ) -> anyhow::Result<Option<ParticipantRecord>> {
+        let conn = self.connection.lock().expect("sqlite mutex poisoned");
+        conn.query_row(
+            "SELECT id, user_id, scm_user_id, scm_login, scm_name, scm_email, avatar_url, role, joined_at
+             FROM participants WHERE session_id = ?1 AND user_id = ?2",
+            params![session_id, user_id],
+            map_participant_record,
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn participant_by_id(
+        &self,
+        session_id: &str,
+        participant_id: &str,
+    ) -> anyhow::Result<Option<ParticipantRecord>> {
+        let conn = self.connection.lock().expect("sqlite mutex poisoned");
+        conn.query_row(
+            "SELECT id, user_id, scm_user_id, scm_login, scm_name, scm_email, avatar_url, role, joined_at
+             FROM participants WHERE session_id = ?1 AND id = ?2",
+            params![session_id, participant_id],
+            map_participant_record,
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn participant_records(&self, session_id: &str) -> anyhow::Result<Vec<ParticipantRecord>> {
+        let conn = self.connection.lock().expect("sqlite mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT id, user_id, scm_user_id, scm_login, scm_name, scm_email, avatar_url, role, joined_at
+             FROM participants WHERE session_id = ?1 ORDER BY joined_at ASC",
+        )?;
+        let rows = stmt.query_map(params![session_id], map_participant_record)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
     }
 
     pub fn participant_presence(
@@ -1566,6 +1629,22 @@ fn map_integration_event(row: &rusqlite::Row<'_>) -> rusqlite::Result<Integratio
         error_message: row.get(9)?,
         created_at: row.get(10)?,
         updated_at: row.get(11)?,
+    })
+}
+
+fn map_participant_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<ParticipantRecord> {
+    let role: String = row.get(7)?;
+    Ok(ParticipantRecord {
+        id: row.get(0)?,
+        user_id: row.get(1)?,
+        scm_user_id: row.get(2)?,
+        scm_login: row.get(3)?,
+        scm_name: row.get(4)?,
+        scm_email: row.get(5)?,
+        avatar_url: row.get(6)?,
+        role: ParticipantRole::try_from(role.as_str())
+            .map_err(|err| rusqlite::Error::ToSqlConversionFailure(err.into()))?,
+        joined_at: row.get(8)?,
     })
 }
 

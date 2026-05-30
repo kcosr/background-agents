@@ -99,6 +99,8 @@ behavior for:
 ```text
 POST /sessions/:id/pr
 POST /sessions/:id/scm-credentials
+GET  /sessions/:id/participants
+POST /sessions/:id/participants
 ```
 
 `POST /sessions/:id/pr` creates a durable local artifact. GitHub repositories receive a manual pull
@@ -107,6 +109,10 @@ request compare URL; GitLab repositories receive a manual merge-request URL.
 `POST /sessions/:id/scm-credentials` is sandbox-authenticated and returns credentials for the
 sandbox git credential helper. Configure `GITHUB_TOKEN` or `GITLAB_TOKEN` as repo/global secrets for
 the corresponding provider.
+
+Participants are durable session members. The session creator is the `owner`; added users can be
+`member` or `viewer`. Owners can add participants and update session metadata. Members can prompt
+and stop. Viewers can connect and read the live stream, but write attempts are rejected.
 
 ## Integrations
 
