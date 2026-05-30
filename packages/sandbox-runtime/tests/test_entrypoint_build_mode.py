@@ -580,6 +580,26 @@ class TestPerformGitSync:
     """Test perform_git_sync() — clone + update flow."""
 
     @pytest.mark.asyncio
+    async def test_skip_env_avoids_git_commands(self, base_env, tmp_path):
+        """Local smoke runs can verify runtime boot without touching remote SCM."""
+        env = {
+            **base_env,
+            "OPENINSPECT_SKIP_GIT_SYNC": "1",
+        }
+        supervisor = _make_supervisor(env)
+        supervisor.repo_path = tmp_path / "nonexistent"
+        supervisor.log = MagicMock()
+
+        with patch(
+            "sandbox_runtime.entrypoint.asyncio.create_subprocess_exec",
+            side_effect=AssertionError("git should not be invoked"),
+        ):
+            result = await supervisor.perform_git_sync()
+
+        assert result is True
+        supervisor.log.info.assert_any_call("git.skip_clone", reason="skip_env")
+
+    @pytest.mark.asyncio
     async def test_clones_with_requested_branch(self, base_env, tmp_path):
         """Fresh clone should use the session's branch, not always 'main'."""
         env = {

@@ -17,6 +17,7 @@ import os
 import re
 import shutil
 import signal
+import sys
 import time
 from pathlib import Path
 
@@ -129,6 +130,7 @@ class SandboxSupervisor:
         self.repo_owner = os.environ.get("REPO_OWNER", "")
         self.repo_name = os.environ.get("REPO_NAME", "")
         self.vcs_host = os.environ.get("VCS_HOST", "github.com")
+        self.skip_git_sync = os.environ.get("OPENINSPECT_SKIP_GIT_SYNC") == "1"
         # Note: VCS credentials are no longer captured at sandbox start. Git
         # operations authenticate per-call via the system-wide credential
         # helper (`/usr/local/bin/oi-git-credentials`), which fetches fresh
@@ -434,6 +436,10 @@ class SandboxSupervisor:
         Returns:
             True if sync completed successfully, False otherwise.
         """
+        if self.skip_git_sync:
+            self.log.info("git.skip_clone", reason="skip_env")
+            return True
+
         self.log.debug(
             "git.sync_start",
             repo_owner=self.repo_owner,
@@ -940,7 +946,7 @@ class SandboxSupervisor:
 
         # Run bridge as a module (works with relative imports)
         self.bridge_process = await asyncio.create_subprocess_exec(
-            "python",
+            sys.executable,
             "-m",
             "sandbox_runtime.bridge",
             "--sandbox-id",

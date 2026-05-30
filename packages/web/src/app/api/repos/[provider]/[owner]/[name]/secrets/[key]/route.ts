@@ -4,25 +4,29 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { controlPlaneFetch } from "@/lib/control-plane";
 
-export async function GET(
+export async function DELETE(
   _request: NextRequest,
-  { params }: { params: Promise<{ owner: string; name: string }> }
+  { params }: { params: Promise<{ provider: string; owner: string; name: string; key: string }> }
 ) {
   const session = await getServerSession(authOptions);
   if (!session?.user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const { owner, name } = await params;
+  const { provider, owner, name, key } = await params;
 
   try {
     const response = await controlPlaneFetch(
-      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/branches`
+      `/repos/${encodeURIComponent(provider)}/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/secrets/${encodeURIComponent(key)}`,
+      {
+        method: "DELETE",
+      }
     );
+
     const data = await response.json();
     return NextResponse.json(data, { status: response.status });
   } catch (error) {
-    console.error("Failed to fetch branches:", error);
-    return NextResponse.json({ error: "Failed to fetch branches" }, { status: 500 });
+    console.error("Failed to delete repo secret:", error);
+    return NextResponse.json({ error: "Failed to delete repo secret" }, { status: 500 });
   }
 }

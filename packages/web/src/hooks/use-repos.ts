@@ -1,8 +1,10 @@
 import useSWR from "swr";
 import { useSession } from "next-auth/react";
+import type { RepoProvider } from "@/lib/repo-identity";
 
 export interface Repo {
   id: number;
+  provider: RepoProvider;
   fullName: string;
   owner: string;
   name: string;

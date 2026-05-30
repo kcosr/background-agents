@@ -2,6 +2,7 @@
 
 import { SecretsEditor } from "@/components/secrets-editor";
 import { useRepos } from "@/hooks/use-repos";
+import { getRepoDescription, getRepoKey } from "@/lib/repo-identity";
 import { useState } from "react";
 import { ChevronDownIcon, CheckIcon } from "@/components/ui/icons";
 import { Combobox } from "@/components/ui/combobox";
@@ -12,7 +13,7 @@ export function SecretsSettings() {
   const { repos, loading: loadingRepos } = useRepos();
   const [selectedRepo, setSelectedRepo] = useState(GLOBAL_SCOPE);
 
-  const selectedRepoObj = repos.find((r) => r.fullName === selectedRepo);
+  const selectedRepoObj = repos.find((r) => getRepoKey(r) === selectedRepo);
   const isGlobal = selectedRepo === GLOBAL_SCOPE;
   const displayRepoName = isGlobal
     ? "All Repositories (Global)"
@@ -36,9 +37,9 @@ export function SecretsSettings() {
           value={selectedRepo}
           onChange={setSelectedRepo}
           items={repos.map((repo) => ({
-            value: repo.fullName,
+            value: getRepoKey(repo),
             label: repo.name,
-            description: `${repo.owner}${repo.private ? " \u2022 private" : ""}`,
+            description: getRepoDescription(repo),
           }))}
           searchable
           searchPlaceholder="Search repositories..."
@@ -82,6 +83,7 @@ export function SecretsSettings() {
       ) : (
         <SecretsEditor
           scope="repo"
+          provider={selectedRepoObj?.provider}
           owner={selectedRepoObj?.owner}
           name={selectedRepoObj?.name}
           disabled={loadingRepos}

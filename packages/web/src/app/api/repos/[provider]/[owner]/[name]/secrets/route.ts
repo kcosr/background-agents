@@ -6,18 +6,18 @@ import { controlPlaneFetch } from "@/lib/control-plane";
 
 export async function GET(
   _request: NextRequest,
-  { params }: { params: Promise<{ owner: string; name: string }> }
+  { params }: { params: Promise<{ provider: string; owner: string; name: string }> }
 ) {
   const session = await getServerSession(authOptions);
   if (!session?.user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const { owner, name } = await params;
+  const { provider, owner, name } = await params;
 
   try {
     const response = await controlPlaneFetch(
-      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/secrets`
+      `/repos/${encodeURIComponent(provider)}/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/secrets`
     );
     const data = await response.json();
     return NextResponse.json(data, { status: response.status });
@@ -29,20 +29,20 @@ export async function GET(
 
 export async function PUT(
   request: NextRequest,
-  { params }: { params: Promise<{ owner: string; name: string }> }
+  { params }: { params: Promise<{ provider: string; owner: string; name: string }> }
 ) {
   const session = await getServerSession(authOptions);
   if (!session?.user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const { owner, name } = await params;
+  const { provider, owner, name } = await params;
 
   try {
     const body = await request.json();
 
     const response = await controlPlaneFetch(
-      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/secrets`,
+      `/repos/${encodeURIComponent(provider)}/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/secrets`,
       {
         method: "PUT",
         body: JSON.stringify(body),

@@ -33,6 +33,10 @@ function buildSessionUrl(session: Session): string {
     repoName: session.repoName,
   });
 
+  if (session.repoProvider) {
+    searchParams.set("repoProvider", session.repoProvider);
+  }
+
   if (session.title) {
     searchParams.set("title", session.title);
   }

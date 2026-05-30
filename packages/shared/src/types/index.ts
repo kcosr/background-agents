@@ -41,6 +41,7 @@ export type EventType =
   | "push_error"
   | "user_message";
 export type ParticipantRole = "owner" | "member";
+export type ScmProvider = "github" | "gitlab" | "bitbucket";
 export type SpawnSource =
   | "user"
   | "agent"
@@ -64,6 +65,7 @@ export interface SessionParticipant {
 export interface Session {
   id: string;
   title: string | null;
+  repoProvider?: ScmProvider;
   repoOwner: string;
   repoName: string;
   baseBranch: string;
@@ -379,6 +381,7 @@ export type ServerMessage =
 export interface SessionState {
   id: string;
   title: string | null;
+  repoProvider?: ScmProvider;
   repoOwner: string;
   repoName: string;
   baseBranch: string;
@@ -567,6 +570,7 @@ export type CallbackContext =
 
 // API response types
 export interface CreateSessionRequest {
+  repoProvider?: ScmProvider;
   repoOwner: string;
   repoName: string;
   title?: string;

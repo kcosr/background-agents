@@ -5,12 +5,12 @@ interface BranchesResponse {
   branches: { name: string }[];
 }
 
-export function useBranches(repoOwner: string, repoName: string) {
+export function useBranches(repoProvider: string, repoOwner: string, repoName: string) {
   const { data: session } = useSession();
 
   const key =
-    session && repoOwner && repoName
-      ? `/api/repos/${encodeURIComponent(repoOwner)}/${encodeURIComponent(repoName)}/branches`
+    session && repoProvider && repoOwner && repoName
+      ? `/api/repos/${encodeURIComponent(repoProvider)}/${encodeURIComponent(repoOwner)}/${encodeURIComponent(repoName)}/branches`
       : null;
 
   const { data, isLoading } = useSWR<BranchesResponse>(key);

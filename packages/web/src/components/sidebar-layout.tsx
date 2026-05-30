@@ -22,6 +22,7 @@ interface SidebarContextValue {
 }
 
 const SidebarContext = createContext<SidebarContextValue | null>(null);
+const IS_LOCAL_AUTH = process.env.NEXT_PUBLIC_OI_WEB_AUTH_MODE === "local";
 
 export function useSidebarContext() {
   const context = useContext(SidebarContext);
@@ -94,9 +95,12 @@ export function SidebarLayout({ children }: SidebarLayoutProps) {
         <p className="text-muted-foreground max-w-md text-center">
           Background coding agent for your team. Ship faster with AI-powered code changes.
         </p>
-        <Button onClick={() => signIn("github")} className="gap-2 px-6 py-3">
-          <GitHubIcon className="w-5 h-5" />
-          Sign in with GitHub
+        <Button
+          onClick={() => signIn(IS_LOCAL_AUTH ? "credentials" : "github")}
+          className="gap-2 px-6 py-3"
+        >
+          {!IS_LOCAL_AUTH && <GitHubIcon className="w-5 h-5" />}
+          {IS_LOCAL_AUTH ? "Continue locally" : "Sign in with GitHub"}
         </Button>
       </div>
     );

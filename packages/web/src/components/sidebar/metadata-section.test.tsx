@@ -40,4 +40,30 @@ describe("MetadataSection", () => {
     expect(screen.getByRole("link", { name: "#42" })).toBeInTheDocument();
     expect(screen.getByText("open")).toBeInTheDocument();
   });
+
+  it("uses the session provider for repository and branch links", () => {
+    render(
+      <MetadataSection
+        createdAt={Date.now()}
+        baseBranch="trunk"
+        branchName="feature/demo"
+        repoProvider="gitlab"
+        repoOwner="platform"
+        repoName="service"
+      />
+    );
+
+    expect(screen.getByRole("link", { name: "trunk" })).toHaveAttribute(
+      "href",
+      "https://gitlab.com/platform/service/-/tree/trunk"
+    );
+    expect(screen.getByRole("link", { name: "feature/demo" })).toHaveAttribute(
+      "href",
+      "https://gitlab.com/platform/service/-/tree/feature%2Fdemo"
+    );
+    expect(screen.getByRole("link", { name: "platform/service" })).toHaveAttribute(
+      "href",
+      "https://gitlab.com/platform/service"
+    );
+  });
 });

@@ -16,6 +16,7 @@ import { useRepos } from "@/hooks/use-repos";
 import { useBranches } from "@/hooks/use-branches";
 import { useEnabledModels } from "@/hooks/use-enabled-models";
 import { formatModelNameLower } from "@/lib/format";
+import { getRepoDescription, getRepoKey } from "@/lib/repo-identity";
 import { Combobox, type ComboboxGroup } from "@/components/ui/combobox";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -108,12 +109,17 @@ export function AutomationForm({ mode, initialValues, onSubmit, submitting }: Au
   const [name, setName] = useState(initialValues?.name ?? "");
   const [selectedRepo, setSelectedRepo] = useState(
     initialValues?.repoOwner && initialValues?.repoName
-      ? `${initialValues.repoOwner}/${initialValues.repoName}`
+      ? `github:${initialValues.repoOwner}/${initialValues.repoName}`
       : ""
   );
-  const repoOwner = selectedRepo.split("/")[0] ?? "";
-  const repoName = selectedRepo.split("/")[1] ?? "";
-  const { branches, loading: loadingBranches } = useBranches(repoOwner, repoName);
+  const selectedRepoObj = repos.find((r) => getRepoKey(r) === selectedRepo);
+  const repoOwner = selectedRepoObj?.owner ?? "";
+  const repoName = selectedRepoObj?.name ?? "";
+  const { branches, loading: loadingBranches } = useBranches(
+    selectedRepoObj?.provider ?? "",
+    repoOwner,
+    repoName
+  );
   const [baseBranch, setBaseBranch] = useState(initialValues?.baseBranch ?? "");
   const [model, setModel] = useState(initialValues?.model ?? DEFAULT_MODEL);
   const [reasoningEffort, setReasoningEffort] = useState(initialValues?.reasoningEffort ?? "");
@@ -161,7 +167,7 @@ export function AutomationForm({ mode, initialValues, onSubmit, submitting }: Au
   const handleRepoChange = useCallback(
     (repoFullName: string) => {
       setSelectedRepo(repoFullName);
-      const repo = repos.find((r) => r.fullName === repoFullName);
+      const repo = repos.find((r) => getRepoKey(r) === repoFullName);
       if (repo) setBaseBranch(repo.defaultBranch);
     },
     [repos]
@@ -210,9 +216,6 @@ export function AutomationForm({ mode, initialValues, onSubmit, submitting }: Au
     onSubmit(values);
   };
 
-  const selectedRepoObj = repos.find(
-    (r) => r.fullName === selectedRepo || r.fullName.toLowerCase() === selectedRepo.toLowerCase()
-  );
   const displayRepoName = selectedRepoObj
     ? selectedRepoObj.name
     : selectedRepo || "Select repository";
@@ -270,9 +273,9 @@ export function AutomationForm({ mode, initialValues, onSubmit, submitting }: Au
           value={selectedRepo}
           onChange={handleRepoChange}
           items={repos.map((repo) => ({
-            value: repo.fullName,
+            value: getRepoKey(repo),
             label: repo.name,
-            description: `${repo.owner}${repo.private ? " \u2022 private" : ""}`,
+            description: getRepoDescription(repo),
           }))}
           searchable
           searchPlaceholder="Search repositories..."

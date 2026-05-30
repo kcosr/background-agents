@@ -81,6 +81,7 @@ export function SessionRightSidebarContent({
           reasoningEffort={sessionState.reasoningEffort}
           baseBranch={sessionState.baseBranch}
           branchName={sessionState.branchName || undefined}
+          repoProvider={sessionState.repoProvider}
           repoOwner={sessionState.repoOwner}
           repoName={sessionState.repoName}
           artifacts={artifacts}

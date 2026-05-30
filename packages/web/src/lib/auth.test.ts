@@ -4,6 +4,7 @@ import { getVerifiedPrimaryGitHubEmail } from "./auth";
 describe("getVerifiedPrimaryGitHubEmail", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
   });
 
   it("returns the verified primary GitHub email", async () => {
@@ -35,5 +36,14 @@ describe("getVerifiedPrimaryGitHubEmail", () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 403 }));
 
     await expect(getVerifiedPrimaryGitHubEmail("token")).resolves.toBeNull();
+  });
+
+  it("uses the local credentials provider in self-hosted auth mode", async () => {
+    vi.stubEnv("OI_WEB_AUTH_MODE", "local");
+    vi.resetModules();
+
+    const { authOptions } = await import("./auth");
+
+    expect(authOptions.providers.map((provider) => provider.id)).toEqual(["credentials"]);
   });
 });

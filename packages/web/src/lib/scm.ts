@@ -2,11 +2,11 @@
  * Source control manager URL utilities.
  *
  * Generates provider-appropriate URLs for repos and branches.
- * The active provider is read from NEXT_PUBLIC_SCM_PROVIDER (build-time env var),
- * defaulting to "github" for upstream compatibility.
+ * When a session or repository has an explicit provider, that provider wins.
+ * Otherwise the active provider is read from NEXT_PUBLIC_SCM_PROVIDER.
  */
 
-export type ScmProvider = "github" | "gitlab" | "bitbucket";
+import type { ScmProvider } from "@open-inspect/shared";
 
 const BASE_URLS: Record<ScmProvider, string> = {
   github: "https://github.com",
@@ -20,22 +20,34 @@ function getProvider(): ScmProvider {
   return "github";
 }
 
-export function getScmRepoUrl(owner: string, name: string): string {
-  const provider = getProvider();
-  return `${BASE_URLS[provider]}/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`;
+function resolveProvider(provider?: ScmProvider): ScmProvider {
+  return provider ?? getProvider();
 }
 
-export function getScmBranchUrl(owner: string, name: string, branch: string): string {
-  const provider = getProvider();
+export function getScmRepoUrl(
+  provider: ScmProvider | undefined,
+  owner: string,
+  name: string
+): string {
+  const resolvedProvider = resolveProvider(provider);
+  return `${BASE_URLS[resolvedProvider]}/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`;
+}
+
+export function getScmBranchUrl(
+  provider: ScmProvider | undefined,
+  owner: string,
+  name: string,
+  branch: string
+): string {
+  const resolvedProvider = resolveProvider(provider);
   const encodedOwner = encodeURIComponent(owner);
   const encodedName = encodeURIComponent(name);
   const encodedBranch = encodeURIComponent(branch);
-  if (provider === "gitlab") {
-    return `${BASE_URLS[provider]}/${encodedOwner}/${encodedName}/-/tree/${encodedBranch}`;
+  if (resolvedProvider === "gitlab") {
+    return `${BASE_URLS[resolvedProvider]}/${encodedOwner}/${encodedName}/-/tree/${encodedBranch}`;
   }
-  if (provider === "bitbucket") {
-    return `${BASE_URLS[provider]}/${encodedOwner}/${encodedName}/src/${encodedBranch}`;
+  if (resolvedProvider === "bitbucket") {
+    return `${BASE_URLS[resolvedProvider]}/${encodedOwner}/${encodedName}/src/${encodedBranch}`;
   }
-  // github (default)
-  return `${BASE_URLS[provider]}/${encodedOwner}/${encodedName}/tree/${encodedBranch}`;
+  return `${BASE_URLS[resolvedProvider]}/${encodedOwner}/${encodedName}/tree/${encodedBranch}`;
 }

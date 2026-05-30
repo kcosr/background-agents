@@ -80,11 +80,13 @@ function createRow(partial?: Partial<SecretRow>): SecretRow {
 }
 
 export function SecretsEditor({
+  provider,
   owner,
   name,
   disabled = false,
   scope = "repo",
 }: {
+  provider?: string;
   owner?: string;
   name?: string;
   disabled?: boolean;
@@ -96,10 +98,10 @@ export function SecretsEditor({
   const [deletingKey, setDeletingKey] = useState<string | null>(null);
 
   const isGlobal = scope === "global";
-  const ready = isGlobal || Boolean(owner && name);
+  const ready = isGlobal || Boolean(provider && owner && name);
   const repoLabel = owner && name ? `${owner}/${name}` : "";
 
-  const apiBase = isGlobal ? "/api/secrets" : `/api/repos/${owner}/${name}/secrets`;
+  const apiBase = isGlobal ? "/api/secrets" : `/api/repos/${provider}/${owner}/${name}/secrets`;
 
   const {
     data: secretsData,

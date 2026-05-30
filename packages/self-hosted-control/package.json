@@ -1,0 +1,10 @@
+{
+  "name": "@open-inspect/self-hosted-control",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "build": "cargo build --manifest-path Cargo.toml",
+    "test": "cargo test --manifest-path Cargo.toml",
+    "typecheck": "cargo check --manifest-path Cargo.toml"
+  }
+}

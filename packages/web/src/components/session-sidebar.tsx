@@ -58,6 +58,7 @@ export function buildSessionHref(session: SessionItem) {
   return {
     pathname: `/session/${session.id}`,
     query: {
+      ...(session.repoProvider ? { repoProvider: session.repoProvider } : {}),
       repoOwner: session.repoOwner,
       repoName: session.repoName,
       ...(session.title ? { title: session.title } : {}),

@@ -62,6 +62,7 @@ type EventGroup =
 type SessionState = ReturnType<typeof useSessionSocket>["sessionState"];
 
 type FallbackSessionInfo = {
+  repoProvider: string | null;
   repoOwner: string | null;
   repoName: string | null;
   title: string | null;
@@ -210,6 +211,7 @@ function SessionPageContent() {
     () => ({
       repoOwner: searchParams.get("repoOwner") || null,
       repoName: searchParams.get("repoName") || null,
+      repoProvider: searchParams.get("repoProvider") || null,
       title: searchParams.get("title") || null,
     }),
     [searchParams]

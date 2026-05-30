@@ -21,6 +21,7 @@ import {
 import { useEnabledModels } from "@/hooks/use-enabled-models";
 import { useRepos, type Repo } from "@/hooks/use-repos";
 import { useBranches } from "@/hooks/use-branches";
+import { getRepoDescription, getRepoKey } from "@/lib/repo-identity";
 import { ReasoningEffortPills } from "@/components/reasoning-effort-pills";
 import {
   SidebarIcon,
@@ -56,19 +57,22 @@ export default function Home() {
   const pendingConfigRef = useRef<{ repo: string; model: string; branch: string } | null>(null);
   const [hasHydratedModelPreferences, setHasHydratedModelPreferences] = useState(false);
   const { enabledModels, enabledModelOptions } = useEnabledModels();
-  const selectedRepoOwner = selectedRepo.split("/")[0] ?? "";
-  const selectedRepoName = selectedRepo.split("/")[1] ?? "";
-  const { branches, loading: loadingBranches } = useBranches(selectedRepoOwner, selectedRepoName);
+  const selectedRepoObj = repos.find((repo) => getRepoKey(repo) === selectedRepo);
+  const { branches, loading: loadingBranches } = useBranches(
+    selectedRepoObj?.provider ?? "",
+    selectedRepoObj?.owner ?? "",
+    selectedRepoObj?.name ?? ""
+  );
 
   // Auto-select repo when repos load
   useEffect(() => {
     if (repos.length > 0 && !selectedRepo) {
       const lastSelectedRepo = localStorage.getItem(LAST_SELECTED_REPO_STORAGE_KEY);
-      const hasLastSelectedRepo = repos.some((repo) => repo.fullName === lastSelectedRepo);
+      const hasLastSelectedRepo = repos.some((repo) => getRepoKey(repo) === lastSelectedRepo);
       const defaultRepo =
-        (hasLastSelectedRepo ? lastSelectedRepo : repos[0].fullName) ?? repos[0].fullName;
+        (hasLastSelectedRepo ? lastSelectedRepo : getRepoKey(repos[0])) ?? getRepoKey(repos[0]);
       setSelectedRepo(defaultRepo);
-      const repo = repos.find((r) => r.fullName === defaultRepo);
+      const repo = repos.find((r) => getRepoKey(r) === defaultRepo);
       if (repo) setSelectedBranch(repo.defaultBranch);
     }
   }, [repos, selectedRepo]);
@@ -125,10 +129,10 @@ export default function Home() {
   const createSessionForWarming = useCallback(async () => {
     if (pendingSessionId) return pendingSessionId;
     if (sessionCreationPromise.current) return sessionCreationPromise.current;
-    if (!selectedRepo) return null;
+    if (!selectedRepoObj) return null;
 
     setIsCreatingSession(true);
-    const [owner, name] = selectedRepo.split("/");
+    const { provider, owner, name } = selectedRepoObj;
     const currentConfig = { repo: selectedRepo, model: selectedModel, branch: selectedBranch };
     pendingConfigRef.current = currentConfig;
 
@@ -141,6 +145,7 @@ export default function Home() {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
+            repoProvider: provider,
             repoOwner: owner,
             repoName: name,
             model: selectedModel,
@@ -180,7 +185,14 @@ export default function Home() {
 
     sessionCreationPromise.current = promise;
     return promise;
-  }, [selectedRepo, selectedModel, reasoningEffort, selectedBranch, pendingSessionId]);
+  }, [
+    selectedRepo,
+    selectedRepoObj,
+    selectedModel,
+    reasoningEffort,
+    selectedBranch,
+    pendingSessionId,
+  ]);
 
   // Reset selections when model preferences change (only after hydration)
   useEffect(() => {
@@ -201,7 +213,7 @@ export default function Home() {
   const handleRepoChange = useCallback(
     (repoFullName: string) => {
       setSelectedRepo(repoFullName);
-      const repo = repos.find((r) => r.fullName === repoFullName);
+      const repo = repos.find((r) => getRepoKey(r) === repoFullName);
       if (repo) setSelectedBranch(repo.defaultBranch);
     },
     [repos]
@@ -348,7 +360,7 @@ function HomeContent({
     }
   };
 
-  const selectedRepoObj = repos.find((r) => r.fullName === selectedRepo);
+  const selectedRepoObj = repos.find((r) => getRepoKey(r) === selectedRepo);
   const displayRepoName = selectedRepoObj ? selectedRepoObj.name : "Select repo";
 
   return (
@@ -432,9 +444,9 @@ function HomeContent({
                       value={selectedRepo}
                       onChange={(value) => setSelectedRepo(value)}
                       items={repos.map((repo) => ({
-                        value: repo.fullName,
+                        value: getRepoKey(repo),
                         label: repo.name,
-                        description: `${repo.owner}${repo.private ? " \u2022 private" : ""}`,
+                        description: getRepoDescription(repo),
                       }))}
                       searchable
                       searchPlaceholder="Search repositories..."

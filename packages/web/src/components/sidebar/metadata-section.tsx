@@ -8,6 +8,7 @@ import { formatRelativeTime } from "@/lib/time";
 import { getSafeExternalUrl } from "@/lib/urls";
 import { getScmBranchUrl, getScmRepoUrl } from "@/lib/scm";
 import type { Artifact } from "@/types/session";
+import type { ScmProvider } from "@open-inspect/shared";
 import {
   ClockIcon,
   SparkleIcon,
@@ -26,6 +27,7 @@ interface MetadataSectionProps {
   reasoningEffort?: string;
   baseBranch: string;
   branchName?: string;
+  repoProvider?: ScmProvider;
   repoOwner?: string;
   repoName?: string;
   artifacts?: Artifact[];
@@ -39,6 +41,7 @@ export function MetadataSection({
   reasoningEffort,
   baseBranch,
   branchName,
+  repoProvider,
   repoOwner,
   repoName,
   artifacts = [],
@@ -57,7 +60,9 @@ export function MetadataSection({
     prArtifact?.url || manualPrArtifact?.metadata?.createPrUrl || manualPrArtifact?.url
   );
   const branchUrl =
-    branchName && repoOwner && repoName ? getScmBranchUrl(repoOwner, repoName, branchName) : null;
+    branchName && repoOwner && repoName
+      ? getScmBranchUrl(repoProvider, repoOwner, repoName, branchName)
+      : null;
 
   const handleCopyBranch = async () => {
     if (branchName) {
@@ -134,7 +139,7 @@ export function MetadataSection({
           <BranchIcon className="w-4 h-4" />
           {repoOwner && repoName ? (
             <a
-              href={getScmBranchUrl(repoOwner, repoName, baseBranch)}
+              href={getScmBranchUrl(repoProvider, repoOwner, repoName, baseBranch)}
               target="_blank"
               rel="noopener noreferrer"
               className="text-accent truncate max-w-[180px] hover:underline"
@@ -188,7 +193,7 @@ export function MetadataSection({
         <div className="flex items-center gap-2 text-sm">
           <RepoIcon className="w-4 h-4 text-muted-foreground" />
           <a
-            href={getScmRepoUrl(repoOwner, repoName)}
+            href={getScmRepoUrl(repoProvider, repoOwner, repoName)}
             target="_blank"
             rel="noopener noreferrer"
             className="text-accent hover:underline"

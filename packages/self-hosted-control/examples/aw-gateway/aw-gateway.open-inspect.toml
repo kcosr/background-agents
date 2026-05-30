@@ -1,0 +1,121 @@
+schema_version = "1"
+default_target = "open-inspect"
+
+[runtime]
+type = "docker"
+docker_host = "unix:///var/run/docker.sock"
+
+[logging]
+level = "info"
+directory = "{state}/logs/gateway"
+max_bytes = 104857600
+max_files = 5
+console = true
+
+[http]
+enabled = true
+listen = "127.0.0.1:8080"
+enabled_actions = ["status", "targets", "run", "stop", "remove"]
+
+[http.auth]
+type = "bearer"
+token = "change-me"
+
+[target_defaults.workspace]
+path = "{home}/.cache/aw-gateway/workspaces/{target}-{session_id}"
+state_dir = ".aw-gateway"
+cleanup = "always"
+
+[[target_defaults.lifecycle_steps]]
+phase = "pre_start"
+name = "ensure-workspace"
+required = true
+timeout = "60s"
+command = ["/usr/bin/mkdir", "-p", "{workspace}"]
+
+[[target_defaults.container_mounts]]
+source = "/opt/aw-gateway/runtime/linux/aw-container-bootstrap"
+target = "/opt/aw-gateway/bin/aw-container-bootstrap"
+mode = "ro"
+
+[[target_defaults.container_mounts]]
+source = "/opt/aw-gateway/runtime/linux/aw-container-agent"
+target = "/opt/aw-gateway/bin/aw-container-agent"
+mode = "ro"
+
+[[target_defaults.container_mounts]]
+source = "/opt/aw-gateway/runtime/linux/aw-ssh-command-filter"
+target = "/opt/aw-gateway/bin/aw-ssh-command-filter"
+mode = "ro"
+
+[[target_defaults.container_mounts]]
+source = "/opt/aw-gateway/runtime/linux/start-container-sshd"
+target = "/opt/aw-gateway/bin/start-container-sshd"
+mode = "ro"
+
+[[target_defaults.container_mounts]]
+source = "/opt/aw-gateway/runtime/linux/sshd_config_agent"
+target = "/etc/ssh/sshd_config_agent"
+mode = "ro"
+
+[target_defaults.container_bootstrap]
+enabled = true
+entrypoint = "/opt/aw-gateway/bin/aw-container-bootstrap"
+agent_program = "/opt/aw-gateway/bin/aw-container-agent"
+
+[target_defaults.container_ssh.transfer]
+sftp = "allow"
+legacy_scp = "allow"
+
+[target_defaults.container_agent]
+enabled = true
+
+[[target_defaults.container_agent.services]]
+name = "container-sshd"
+required = true
+user = "root"
+command = ["/opt/aw-gateway/bin/start-container-sshd"]
+restart = "always"
+depends_on = []
+
+[target_defaults.container_agent.services.health_check]
+type = "tcp"
+host = "127.0.0.1"
+port = 22
+interval = "2s"
+timeout = "1s"
+
+[target_defaults.container_agent.ssh_bridge]
+enabled = true
+target = "127.0.0.1:22"
+mode = "0600"
+
+[targets.open-inspect]
+image = "open-inspect/sandbox-runtime:local"
+mode = "ephemeral"
+ephemeral_name = "open-inspect-{session_id}"
+stop_when_idle = true
+remove_on_stop = true
+container_user = "root"
+container_home = "/root"
+
+[targets.open-inspect.local_ssh]
+mode = "listen"
+backend = "socket"
+readiness = "agent_control"
+host = "127.0.0.1"
+
+[targets.open-inspect.identity]
+bootstrap_user = "root"
+session_user = "root"
+session_uid = "0"
+session_gid = "0"
+session_home = "/root"
+session_shell = "/bin/bash"
+
+[targets.open-inspect.idle_cleanup]
+owner = "gateway"
+action = "exit_container"
+idle_grace = "5m"
+poll_interval = "30s"
+shutdown_timeout = "20s"

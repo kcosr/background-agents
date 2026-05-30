@@ -96,6 +96,20 @@ NEXT_PUBLIC_WS_URL=ws://localhost:8787
 > also fails validation unless you set at least one allowlist or explicitly opt in with
 > `unsafe_allow_all_users = true`.
 
+For self-hosted local auth without GitHub OAuth, also set:
+
+```bash
+OI_WEB_AUTH_MODE=local
+NEXT_PUBLIC_OI_WEB_AUTH_MODE=local
+OI_LOCAL_USER_ID=local-user
+OI_LOCAL_USER_NAME="Local user"
+OI_LOCAL_USER_EMAIL=local@example.test
+```
+
+Self-hosted repositories are provider-explicit. The control plane returns `provider` on each
+repository from `GET /repos`; the web app carries selections as `provider:owner/name` and proxies
+branch/secret requests through `/api/repos/:provider/:owner/:name/...`.
+
 ### Development
 
 ```bash
@@ -107,6 +121,9 @@ npm run dev
 
 # Type check
 npm run typecheck
+
+# Local self-hosted browser smoke
+npm run test:e2e:self-hosted
 
 # Build for production
 npm run build
