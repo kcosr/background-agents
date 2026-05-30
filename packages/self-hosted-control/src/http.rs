@@ -20,7 +20,10 @@ use uuid::Uuid;
 use crate::{
     actor::SessionManager,
     config::{Config, LocalRepo, ScmProviderKind},
-    db::{Database, NewIntegrationEvent, NewSession, ParticipantInput, require_session_exists},
+    db::{
+        Database, IntegrationEventRecord, NewIntegrationEvent, NewSession, ParticipantInput,
+        require_session_exists,
+    },
     models::{
         ClientMessage, CreateSessionRequest, CreateSessionResponse, EventReplay,
         ListSessionsResponse, PromptRequest, ServerMessage, SessionStatus, WsTokenRequest,
@@ -362,6 +365,11 @@ async fn gitlab_integration_event(
     State(state): State<AppState>,
     Json(request): Json<GitLabIntegrationEventRequest>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
+    if let Some(response) =
+        integration_idempotency_response(&state, "gitlab", request.event_id.as_deref())?
+    {
+        return Ok(response);
+    }
     let prompt = normalize_prompt(&request.prompt)?;
     let (repo_owner, repo_name) = split_repo_path(&request.project_path)?;
     let title = normalize_optional_title(request.title.as_deref())?
@@ -447,6 +455,16 @@ async fn teams_integration_message(
     State(state): State<AppState>,
     Json(request): Json<TeamsIntegrationMessageRequest>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
+    if let Some(response) = integration_idempotency_response(
+        &state,
+        "teams",
+        request
+            .event_id
+            .as_deref()
+            .or(request.message_id.as_deref()),
+    )? {
+        return Ok(response);
+    }
     let prompt = normalize_prompt(&request.prompt)?;
     let title = normalize_optional_title(request.title.as_deref())?
         .unwrap_or_else(|| "Teams request".to_string());
@@ -529,6 +547,11 @@ async fn handle_gitlab_normalized_event(
     state: AppState,
     event: GitLabWebhookNormalized,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
+    if let Some(response) =
+        integration_idempotency_response(&state, "gitlab", event.event_id.as_deref())?
+    {
+        return Ok(response);
+    }
     let prompt = normalize_prompt(&event.prompt)?;
     let (repo_owner, repo_name) = split_repo_path(&event.project_path)?;
     let user = event.user.as_ref();
@@ -606,6 +629,16 @@ async fn handle_teams_normalized_activity(
     state: AppState,
     activity: TeamsActivityNormalized,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
+    if let Some(response) = integration_idempotency_response(
+        &state,
+        "teams",
+        activity
+            .event_id
+            .as_deref()
+            .or(activity.message_id.as_deref()),
+    )? {
+        return Ok(response);
+    }
     let prompt = normalize_prompt(&activity.prompt)?;
     let user = activity.user.as_ref();
     let integration_event = state
@@ -1659,6 +1692,50 @@ fn split_repo_path(project_path: &str) -> Result<(String, String), ApiError> {
     Ok((owner.to_string(), name.to_string()))
 }
 
+fn integration_idempotency_response(
+    state: &AppState,
+    source: &str,
+    external_id: Option<&str>,
+) -> Result<Option<(StatusCode, Json<Value>)>, ApiError> {
+    let Some(external_id) = external_id.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    let Some(existing) = state
+        .database
+        .integration_event_by_external_id(source, external_id)?
+    else {
+        return Ok(None);
+    };
+    Ok(existing_integration_event_response(existing))
+}
+
+fn existing_integration_event_response(
+    event: IntegrationEventRecord,
+) -> Option<(StatusCode, Json<Value>)> {
+    if let Some(session_id) = event.session_id {
+        return Some((
+            StatusCode::OK,
+            Json(json!({
+                "integrationEventId": event.id,
+                "sessionId": session_id,
+                "status": event.status,
+                "duplicate": true,
+            })),
+        ));
+    }
+    if event.status == "received" {
+        return Some((
+            StatusCode::ACCEPTED,
+            Json(json!({
+                "integrationEventId": event.id,
+                "status": event.status,
+                "duplicate": true,
+            })),
+        ));
+    }
+    None
+}
+
 fn verify_gitlab_webhook_secret(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
     let Some(expected) = &state.config.gitlab_webhook_secret else {
         return Ok(());
@@ -2477,6 +2554,7 @@ mod tests {
     async fn create_session_is_durable() {
         let app = build_router(test_state());
         let response = app
+            .clone()
             .oneshot(
                 Request::builder()
                     .method("POST")
@@ -2506,6 +2584,7 @@ mod tests {
     async fn repos_are_local_config() {
         let app = build_router(test_state());
         let response = app
+            .clone()
             .oneshot(
                 Request::builder()
                     .uri("/repos")
@@ -2569,6 +2648,7 @@ mod tests {
         );
 
         let response = app
+            .clone()
             .oneshot(
                 Request::builder()
                     .uri("/model-preferences")
@@ -2589,6 +2669,7 @@ mod tests {
     async fn model_preferences_reject_invalid_models() {
         let app = build_router(test_state());
         let response = app
+            .clone()
             .oneshot(
                 Request::builder()
                     .method("PUT")
@@ -2615,6 +2696,7 @@ mod tests {
         let app = build_router(state.clone());
 
         let response = app
+            .clone()
             .oneshot(
                 Request::builder()
                     .method("POST")
@@ -2707,6 +2789,7 @@ mod tests {
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 
         let response = app
+            .clone()
             .oneshot(
                 Request::builder()
                     .method("POST")
@@ -2771,6 +2854,47 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         let messages = state.database.list_messages(session_id).unwrap();
         assert_eq!(messages[0].content, "please review this MR");
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/integrations/gitlab/webhook")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header("x-gitlab-token", "gitlab-secret")
+                    .header("x-gitlab-event", "Note Hook")
+                    .header("x-gitlab-webhook-uuid", "gitlab-hook-1")
+                    .body(Body::from(
+                        json!({
+                            "object_kind": "note",
+                            "event_type": "note",
+                            "project": { "path_with_namespace": "platform/service" },
+                            "object_attributes": {
+                                "id": 111,
+                                "note": "@open-inspect please review this MR"
+                            }
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        let value: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["duplicate"], true);
+        assert_eq!(value["sessionId"], session_id);
+        assert_eq!(value["integrationEventId"], event_id);
+        assert_eq!(
+            state
+                .database
+                .list_integration_events(Some("gitlab"), 10)
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[tokio::test]
@@ -2954,6 +3078,7 @@ mod tests {
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 
         let response = app
+            .clone()
             .oneshot(
                 Request::builder()
                     .method("POST")
@@ -3001,6 +3126,41 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         let messages = state.database.list_messages(session_id).unwrap();
         assert_eq!(messages[0].content, "Handle this Teams request");
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/integrations/teams/activities")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::AUTHORIZATION, "Bearer teams-secret")
+                    .body(Body::from(
+                        json!({
+                            "type": "message",
+                            "id": "activity-1",
+                            "text": "<at>Open-Inspect</at> /inspect Handle this Teams request",
+                            "channelData": { "openInspect": { "repo": "github:acme/api" } }
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        let value: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["duplicate"], true);
+        assert_eq!(value["sessionId"], session_id);
+        assert_eq!(value["integrationEventId"], event_id);
+        assert_eq!(
+            state
+                .database
+                .list_integration_events(Some("teams"), 10)
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[tokio::test]

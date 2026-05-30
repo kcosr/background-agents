@@ -191,9 +191,11 @@ Implemented:
 - normalized local GitLab ingress route that creates sessions and enqueues prompts
 - GitLab webhook route with `X-Gitlab-Token` verification and private-instance API base config
 - optional GitLab merge-request note and commit-status callbacks through `GITLAB_TOKEN`
+- GitLab duplicate delivery idempotency for successful external event IDs
 - normalized local Teams ingress route that creates sessions and enqueues prompts
 - Teams Bot Framework-style activity route with shared-secret verification and explicit repo routing
 - optional dummy Teams callback hook
+- Teams duplicate delivery idempotency for successful activity/message IDs
 - mocked local sandbox provider
 - contract-tested `aw-gateway` HTTP adapter with target/session id/bearer auth support
 - local `aw-gateway` Open-Inspect sandbox image and target config examples

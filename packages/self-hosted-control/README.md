@@ -136,7 +136,8 @@ starting with `@open-inspect`, `/open-inspect`, `/inspect`, or `open-inspect:`; 
 a review prompt from the GitLab event title. When `OI_GITLAB_ENABLE_CALLBACKS=true` and a repo or
 global `GITLAB_TOKEN` secret is configured, the daemon can call the configured GitLab API base to
 post a merge-request note and pending commit status. Tests cover this with a dummy local HTTP API,
-not a live GitLab server.
+not a live GitLab server. Successful deliveries are idempotent by external GitLab event ID, so
+GitLab retries do not create duplicate sessions.
 
 The lower-level normalized route remains useful for trusted internal adapters:
 
@@ -154,7 +155,8 @@ Bot Framework-style message activities, verifies `Authorization: Bearer $OI_TEAM
 or `X-Open-Inspect-Teams-Secret` when configured, and expects
 `channelData.openInspect.repo = "provider:owner/name"` because Teams messages do not inherently
 identify a repository. `OI_TEAMS_CALLBACK_URL` enables a local/dummy callback endpoint for smoke
-tests and future Bot Framework reply plumbing.
+tests and future Bot Framework reply plumbing. Successful deliveries are idempotent by Teams
+activity/message ID, so adapter retries do not create duplicate sessions.
 
 ```json
 {
@@ -169,6 +171,9 @@ tests and future Bot Framework reply plumbing.
 The Teams path currently stops short of full Microsoft Entra ID/Bot Framework JWT validation and
 proactive-message token acquisition. Those should sit in a small adapter in front of this durable
 activity route.
+
+For private GitLab and Teams setup details, see
+[`docs/integrations/SELF_HOSTED_GITLAB_TEAMS.md`](../../docs/integrations/SELF_HOSTED_GITLAB_TEAMS.md).
 
 ## Model Preferences
 

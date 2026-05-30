@@ -1132,6 +1132,26 @@ impl Database {
         .map_err(Into::into)
     }
 
+    pub fn integration_event_by_external_id(
+        &self,
+        source: &str,
+        external_id: &str,
+    ) -> anyhow::Result<Option<IntegrationEventRecord>> {
+        let conn = self.connection.lock().expect("sqlite mutex poisoned");
+        conn.query_row(
+            "SELECT id, source, external_id, repo_provider, repo_owner, repo_name,
+                    session_id, payload_json, status, error_message, created_at, updated_at
+             FROM integration_events
+             WHERE source = ?1 AND external_id = ?2
+             ORDER BY created_at ASC, id ASC
+             LIMIT 1",
+            params![source, external_id],
+            map_integration_event,
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
     pub fn list_integration_events(
         &self,
         source: Option<&str>,

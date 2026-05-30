@@ -296,6 +296,7 @@ GitLab ingress starts as a normalized local endpoint:
 - bot-command extraction from notes/comments and merge-request payloads
 - prompt-to-session creation through the same durable session path as the web app
 - optional GitLab API callbacks, gated by `OI_GITLAB_ENABLE_CALLBACKS` and `GITLAB_TOKEN`
+- idempotent duplicate delivery handling through the external GitLab webhook/event ID
 
 Default tests exercise the webhook and callback logic with dummy local APIs. They do not call a live
 GitLab instance.
@@ -315,6 +316,7 @@ Teams ingress starts as a normalized local endpoint:
 - explicit repository routing through `channelData.openInspect.repo`
 - prompt-to-session creation through the same durable session path as the web app
 - optional dummy/local callback through `OI_TEAMS_CALLBACK_URL`
+- idempotent duplicate delivery handling through the Teams activity/message ID
 
 Full Microsoft Entra ID/Bot Framework JWT validation, bot registration, token acquisition, and
 proactive-message delivery stay in a thin adapter in front of this route. Default tests exercise the
