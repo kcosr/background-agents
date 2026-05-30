@@ -1,6 +1,6 @@
 use axum::{
     Json, Router,
-    body::Body,
+    body::{Body, Bytes},
     extract::{
         DefaultBodyLimit, Multipart, Path, Query, State, WebSocketUpgrade,
         ws::{Message, WebSocket},
@@ -58,10 +58,12 @@ pub fn build_router(state: AppState) -> Router {
             "/integrations/gitlab/events",
             post(gitlab_integration_event),
         )
+        .route("/integrations/gitlab/webhook", post(gitlab_webhook))
         .route(
             "/integrations/teams/messages",
             post(teams_integration_message),
         )
+        .route("/integrations/teams/activities", post(teams_activity))
         .route(
             "/repos/{provider}/{owner}/{name}/branches",
             get(list_branches),
@@ -323,6 +325,39 @@ struct TeamsIntegrationMessageRequest {
     user: Option<IntegrationUser>,
 }
 
+#[derive(Debug)]
+struct GitLabWebhookNormalized {
+    event_id: Option<String>,
+    project_path: String,
+    prompt: String,
+    title: String,
+    branch: Option<String>,
+    source_url: Option<String>,
+    object_kind: Option<String>,
+    merge_request_iid: Option<i64>,
+    last_commit_sha: Option<String>,
+    user: Option<IntegrationUser>,
+    payload: Value,
+}
+
+#[derive(Debug)]
+struct TeamsActivityNormalized {
+    event_id: Option<String>,
+    team_id: Option<String>,
+    channel_id: Option<String>,
+    conversation_id: Option<String>,
+    service_url: Option<String>,
+    message_id: Option<String>,
+    reply_to_id: Option<String>,
+    repo_provider: ScmProviderKind,
+    repo_owner: String,
+    repo_name: String,
+    prompt: String,
+    title: String,
+    user: Option<IntegrationUser>,
+    payload: Value,
+}
+
 async fn gitlab_integration_event(
     State(state): State<AppState>,
     Json(request): Json<GitLabIntegrationEventRequest>,
@@ -397,6 +432,17 @@ async fn gitlab_integration_event(
     }
 }
 
+async fn gitlab_webhook(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    verify_gitlab_webhook_secret(&state, &headers)?;
+    let payload: Value = serde_json::from_slice(&body).map_err(ApiError::bad_request)?;
+    let normalized = normalize_gitlab_webhook(&headers, payload)?;
+    handle_gitlab_normalized_event(state, normalized).await
+}
+
 async fn teams_integration_message(
     State(state): State<AppState>,
     Json(request): Json<TeamsIntegrationMessageRequest>,
@@ -457,6 +503,172 @@ async fn teams_integration_message(
                     "integrationEventId": integration_event.id,
                     "sessionId": response.session_id,
                     "status": response.status,
+                })),
+            ))
+        }
+        Err(error) => {
+            let _ = state
+                .database
+                .mark_integration_event_failed(&integration_event.id, &error.message);
+            Err(error)
+        }
+    }
+}
+
+async fn teams_activity(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<Value>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    verify_teams_activity_secret(&state, &headers)?;
+    let normalized = normalize_teams_activity(payload)?;
+    handle_teams_normalized_activity(state, normalized).await
+}
+
+async fn handle_gitlab_normalized_event(
+    state: AppState,
+    event: GitLabWebhookNormalized,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let prompt = normalize_prompt(&event.prompt)?;
+    let (repo_owner, repo_name) = split_repo_path(&event.project_path)?;
+    let user = event.user.as_ref();
+    let integration_event = state
+        .database
+        .create_integration_event(NewIntegrationEvent {
+            source: "gitlab".to_string(),
+            external_id: event.event_id.clone(),
+            repo_provider: ScmProviderKind::GitLab,
+            repo_owner: repo_owner.clone(),
+            repo_name: repo_name.clone(),
+            payload: event.payload.clone(),
+        })?;
+
+    match create_integration_session(
+        &state,
+        IntegrationSessionInput {
+            repo_provider: ScmProviderKind::GitLab,
+            repo_owner,
+            repo_name,
+            prompt,
+            title: event.title,
+            branch: event.branch,
+            spawn_source: "gitlab".to_string(),
+            user_id: integration_user_id("gitlab", user),
+            scm_user_id: user.and_then(|user| user.id.clone()),
+            scm_login: user.and_then(|user| user.login.clone()),
+            scm_name: user.and_then(|user| user.name.clone()),
+            scm_email: user.and_then(|user| user.email.clone()),
+            avatar_url: user.and_then(|user| user.avatar_url.clone()),
+            metadata: json!({
+                "source": "gitlab",
+                "eventId": event.event_id,
+                "sourceUrl": event.source_url,
+                "objectKind": event.object_kind,
+                "mergeRequestIid": event.merge_request_iid,
+                "lastCommitSha": event.last_commit_sha,
+            }),
+        },
+    )
+    .await
+    {
+        Ok(response) => {
+            state
+                .database
+                .mark_integration_event_session(&integration_event.id, &response.session_id)?;
+            let callback = maybe_send_gitlab_start_callbacks(
+                &state,
+                &integration_event.id,
+                &response.session_id,
+                event.merge_request_iid,
+                event.last_commit_sha.as_deref(),
+            )
+            .await?;
+            Ok((
+                StatusCode::CREATED,
+                Json(json!({
+                    "integrationEventId": integration_event.id,
+                    "sessionId": response.session_id,
+                    "status": response.status,
+                    "callback": callback,
+                })),
+            ))
+        }
+        Err(error) => {
+            let _ = state
+                .database
+                .mark_integration_event_failed(&integration_event.id, &error.message);
+            Err(error)
+        }
+    }
+}
+
+async fn handle_teams_normalized_activity(
+    state: AppState,
+    activity: TeamsActivityNormalized,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let prompt = normalize_prompt(&activity.prompt)?;
+    let user = activity.user.as_ref();
+    let integration_event = state
+        .database
+        .create_integration_event(NewIntegrationEvent {
+            source: "teams".to_string(),
+            external_id: activity
+                .event_id
+                .clone()
+                .or_else(|| activity.message_id.clone()),
+            repo_provider: activity.repo_provider.clone(),
+            repo_owner: activity.repo_owner.clone(),
+            repo_name: activity.repo_name.clone(),
+            payload: activity.payload.clone(),
+        })?;
+
+    match create_integration_session(
+        &state,
+        IntegrationSessionInput {
+            repo_provider: activity.repo_provider,
+            repo_owner: activity.repo_owner,
+            repo_name: activity.repo_name,
+            prompt,
+            title: activity.title,
+            branch: None,
+            spawn_source: "teams".to_string(),
+            user_id: integration_user_id("teams", user),
+            scm_user_id: user.and_then(|user| user.id.clone()),
+            scm_login: user.and_then(|user| user.login.clone()),
+            scm_name: user.and_then(|user| user.name.clone()),
+            scm_email: user.and_then(|user| user.email.clone()),
+            avatar_url: user.and_then(|user| user.avatar_url.clone()),
+            metadata: json!({
+                "source": "teams",
+                "eventId": activity.event_id,
+                "teamId": activity.team_id,
+                "channelId": activity.channel_id,
+                "conversationId": activity.conversation_id,
+                "serviceUrl": activity.service_url,
+                "messageId": activity.message_id,
+                "replyToId": activity.reply_to_id,
+            }),
+        },
+    )
+    .await
+    {
+        Ok(response) => {
+            state
+                .database
+                .mark_integration_event_session(&integration_event.id, &response.session_id)?;
+            let callback = maybe_send_teams_start_callback(
+                &state,
+                &integration_event.id,
+                &response.session_id,
+            )
+            .await?;
+            Ok((
+                StatusCode::CREATED,
+                Json(json!({
+                    "integrationEventId": integration_event.id,
+                    "sessionId": response.session_id,
+                    "status": response.status,
+                    "callback": callback,
                 })),
             ))
         }
@@ -1447,6 +1659,463 @@ fn split_repo_path(project_path: &str) -> Result<(String, String), ApiError> {
     Ok((owner.to_string(), name.to_string()))
 }
 
+fn verify_gitlab_webhook_secret(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
+    let Some(expected) = &state.config.gitlab_webhook_secret else {
+        return Ok(());
+    };
+    let actual = headers
+        .get("x-gitlab-token")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    if actual != expected {
+        return Err(ApiError::unauthorized("invalid GitLab webhook token"));
+    }
+    Ok(())
+}
+
+fn verify_teams_activity_secret(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
+    let Some(expected) = &state.config.teams_activity_secret else {
+        return Ok(());
+    };
+    let actual = headers
+        .get("authorization")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .or_else(|| {
+            headers
+                .get("x-open-inspect-teams-secret")
+                .and_then(|value| value.to_str().ok())
+        })
+        .unwrap_or_default();
+    if actual != expected {
+        return Err(ApiError::unauthorized("invalid Teams activity secret"));
+    }
+    Ok(())
+}
+
+fn normalize_gitlab_webhook(
+    headers: &HeaderMap,
+    payload: Value,
+) -> Result<GitLabWebhookNormalized, ApiError> {
+    let event_kind = payload
+        .pointer("/object_kind")
+        .and_then(Value::as_str)
+        .or_else(|| payload.pointer("/event_type").and_then(Value::as_str))
+        .map(ToOwned::to_owned)
+        .or_else(|| {
+            headers
+                .get("x-gitlab-event")
+                .and_then(|value| value.to_str().ok())
+                .map(|value| value.trim_end_matches(" Hook").to_ascii_lowercase())
+        });
+    let event_id = headers
+        .get("x-gitlab-webhook-uuid")
+        .and_then(|value| value.to_str().ok())
+        .map(ToOwned::to_owned)
+        .or_else(|| {
+            payload
+                .pointer("/object_attributes/id")
+                .map(Value::to_string)
+        });
+    let project_path = payload
+        .pointer("/project/path_with_namespace")
+        .or_else(|| payload.pointer("/repository/homepage"))
+        .and_then(Value::as_str)
+        .and_then(project_path_from_gitlab_value)
+        .ok_or_else(|| ApiError::bad_request_msg("GitLab webhook project path is missing"))?;
+    let user = payload.pointer("/user").map(integration_user_from_value);
+    let object_attributes = payload
+        .pointer("/object_attributes")
+        .and_then(Value::as_object);
+    let source_url = object_attributes
+        .and_then(|attrs| attrs.get("url"))
+        .and_then(Value::as_str)
+        .or_else(|| payload.pointer("/project/web_url").and_then(Value::as_str))
+        .map(ToOwned::to_owned);
+    let branch = object_attributes
+        .and_then(|attrs| attrs.get("source_branch"))
+        .and_then(Value::as_str)
+        .or_else(|| {
+            payload
+                .pointer("/merge_request/source_branch")
+                .and_then(Value::as_str)
+        })
+        .map(ToOwned::to_owned);
+    let merge_request_iid = object_attributes
+        .and_then(|attrs| attrs.get("iid"))
+        .and_then(Value::as_i64)
+        .or_else(|| {
+            payload
+                .pointer("/merge_request/iid")
+                .and_then(Value::as_i64)
+        });
+    let last_commit_sha = object_attributes
+        .and_then(|attrs| attrs.get("last_commit"))
+        .and_then(|commit| commit.get("id"))
+        .and_then(Value::as_str)
+        .or_else(|| {
+            payload
+                .pointer("/merge_request/last_commit/id")
+                .and_then(Value::as_str)
+        })
+        .map(ToOwned::to_owned);
+    let title_text = object_attributes
+        .and_then(|attrs| attrs.get("title"))
+        .and_then(Value::as_str)
+        .unwrap_or("GitLab request");
+    let prompt_source = object_attributes
+        .and_then(|attrs| attrs.get("note"))
+        .and_then(Value::as_str)
+        .or_else(|| {
+            object_attributes
+                .and_then(|attrs| attrs.get("description"))
+                .and_then(Value::as_str)
+        })
+        .or_else(|| {
+            object_attributes
+                .and_then(|attrs| attrs.get("title"))
+                .and_then(Value::as_str)
+        })
+        .unwrap_or(title_text);
+    let prompt = extract_bot_command(prompt_source).unwrap_or_else(|| {
+        format!(
+            "Review GitLab {}: {title_text}",
+            event_kind.as_deref().unwrap_or("event")
+        )
+    });
+    let title = normalize_session_title(&format!(
+        "GitLab {}: {title_text}",
+        event_kind.as_deref().unwrap_or("event")
+    ))?;
+
+    Ok(GitLabWebhookNormalized {
+        event_id,
+        project_path,
+        prompt,
+        title,
+        branch,
+        source_url,
+        object_kind: event_kind,
+        merge_request_iid,
+        last_commit_sha,
+        user,
+        payload,
+    })
+}
+
+fn normalize_teams_activity(payload: Value) -> Result<TeamsActivityNormalized, ApiError> {
+    let activity_type = payload
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if activity_type != "message" {
+        return Err(ApiError::bad_request_msg(
+            "only Teams message activities can create sessions",
+        ));
+    }
+    let text = payload
+        .get("text")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ApiError::bad_request_msg("Teams activity text is required"))?;
+    let prompt = extract_bot_command(&strip_teams_mentions(text))
+        .unwrap_or_else(|| strip_teams_mentions(text).trim().to_string());
+    let repo_text = payload
+        .pointer("/channelData/openInspect/repo")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            ApiError::bad_request_msg("Teams activity requires channelData.openInspect.repo")
+        })?;
+    let (repo_provider, repo_owner, repo_name) = parse_integration_repo(repo_text)?;
+    let user = payload.get("from").map(integration_user_from_value);
+    let conversation = payload.get("conversation").unwrap_or(&Value::Null);
+    let channel_data = payload.get("channelData").unwrap_or(&Value::Null);
+    let event_id = payload
+        .get("id")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    let message_id = event_id.clone();
+    let reply_to_id = payload
+        .get("replyToId")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    let title = normalize_session_title(&format!(
+        "Teams: {}",
+        prompt.chars().take(80).collect::<String>()
+    ))?;
+
+    Ok(TeamsActivityNormalized {
+        event_id,
+        team_id: channel_data
+            .pointer("/team/id")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+        channel_id: channel_data
+            .pointer("/channel/id")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+        conversation_id: conversation
+            .get("id")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+        service_url: payload
+            .get("serviceUrl")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+        message_id,
+        reply_to_id,
+        repo_provider,
+        repo_owner,
+        repo_name,
+        prompt,
+        title,
+        user,
+        payload,
+    })
+}
+
+fn project_path_from_gitlab_value(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return None;
+    }
+    if let Some(path) = value
+        .strip_prefix("http://")
+        .or_else(|| value.strip_prefix("https://"))
+        .and_then(|rest| rest.split_once('/').map(|(_, path)| path))
+    {
+        return path
+            .trim_end_matches(".git")
+            .split("/-/")
+            .next()
+            .filter(|path| path.contains('/'))
+            .map(ToOwned::to_owned);
+    }
+    value.contains('/').then(|| value.to_string())
+}
+
+fn integration_user_from_value(value: &Value) -> IntegrationUser {
+    IntegrationUser {
+        id: value
+            .get("id")
+            .or_else(|| value.get("aadObjectId"))
+            .and_then(|value| {
+                value
+                    .as_str()
+                    .map(ToOwned::to_owned)
+                    .or_else(|| value.as_i64().map(|number| number.to_string()))
+            }),
+        login: value
+            .get("username")
+            .or_else(|| value.get("login"))
+            .or_else(|| value.get("userPrincipalName"))
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+        name: value
+            .get("name")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+        email: value
+            .get("email")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+        avatar_url: value
+            .get("avatar_url")
+            .or_else(|| value.get("avatarUrl"))
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+    }
+}
+
+fn extract_bot_command(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    for trigger in [
+        "@open-inspect",
+        "/open-inspect",
+        "/inspect",
+        "open-inspect:",
+    ] {
+        if let Some(rest) = trimmed.strip_prefix(trigger) {
+            let prompt = rest.trim();
+            if !prompt.is_empty() {
+                return Some(prompt.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn strip_teams_mentions(text: &str) -> String {
+    text.replace("<at>Open-Inspect</at>", "")
+        .replace("<at>Open Inspect</at>", "")
+        .replace("<at>Inspect</at>", "")
+        .trim()
+        .to_string()
+}
+
+fn parse_integration_repo(value: &str) -> Result<(ScmProviderKind, String, String), ApiError> {
+    let (provider, path) = value
+        .split_once(':')
+        .ok_or_else(|| ApiError::bad_request_msg("repo must be provider:owner/name"))?;
+    let provider = parse_provider_path(provider)?;
+    let (owner, name) = split_repo_path(path)?;
+    Ok((provider, owner, name))
+}
+
+async fn maybe_send_gitlab_start_callbacks(
+    state: &AppState,
+    integration_event_id: &str,
+    session_id: &str,
+    merge_request_iid: Option<i64>,
+    last_commit_sha: Option<&str>,
+) -> Result<Value, ApiError> {
+    if !state.config.gitlab_callbacks_enabled {
+        return Ok(json!({ "sent": false, "reason": "disabled" }));
+    }
+    let event = state
+        .database
+        .integration_event(integration_event_id)?
+        .ok_or_else(|| ApiError::not_found("integration event not found"))?;
+    let Some(cipher) = &state.secret_cipher else {
+        return Ok(json!({ "sent": false, "reason": "secretCipherUnavailable" }));
+    };
+    let secrets = state.database.resolve_secrets_for_repo(
+        cipher,
+        &ScmProviderKind::GitLab,
+        &event.repo_owner,
+        &event.repo_name,
+    )?;
+    let Some(token) = secrets.get("GITLAB_TOKEN") else {
+        return Ok(json!({ "sent": false, "reason": "missingGitLabToken" }));
+    };
+    let project = url_path_escape(&format!("{}/{}", event.repo_owner, event.repo_name));
+    let client = reqwest::Client::new();
+    let mut sent = Vec::new();
+
+    if let Some(iid) = merge_request_iid {
+        let url = format!(
+            "{}/projects/{project}/merge_requests/{iid}/notes",
+            state.config.gitlab_api_base_url.trim_end_matches('/')
+        );
+        let body = format!("Open-Inspect started session `{session_id}`.");
+        let response = client
+            .post(&url)
+            .header("PRIVATE-TOKEN", token)
+            .form(&[("body", body.as_str())])
+            .send()
+            .await
+            .map_err(|error| {
+                ApiError::bad_gateway(format!("GitLab note request failed: {error}"))
+            })?;
+        let status = response.status().as_u16();
+        state.database.record_provider_operation(
+            session_id,
+            "gitlab",
+            "create_merge_request_note",
+            json!({ "url": url, "mergeRequestIid": iid }),
+            Some(json!({ "httpStatus": status })),
+            if response.status().is_success() {
+                "completed"
+            } else {
+                "failed"
+            },
+        )?;
+        sent.push(json!({ "operation": "note", "httpStatus": status }));
+    }
+
+    if let Some(sha) = last_commit_sha {
+        let url = format!(
+            "{}/projects/{project}/statuses/{sha}",
+            state.config.gitlab_api_base_url.trim_end_matches('/')
+        );
+        let response = client
+            .post(&url)
+            .header("PRIVATE-TOKEN", token)
+            .form(&[
+                ("state", "pending"),
+                ("context", "open-inspect"),
+                ("description", "Open-Inspect session started"),
+            ])
+            .send()
+            .await
+            .map_err(|error| {
+                ApiError::bad_gateway(format!("GitLab status request failed: {error}"))
+            })?;
+        let status = response.status().as_u16();
+        state.database.record_provider_operation(
+            session_id,
+            "gitlab",
+            "create_commit_status",
+            json!({ "url": url, "sha": sha }),
+            Some(json!({ "httpStatus": status })),
+            if response.status().is_success() {
+                "completed"
+            } else {
+                "failed"
+            },
+        )?;
+        sent.push(json!({ "operation": "status", "httpStatus": status }));
+    }
+
+    Ok(json!({ "sent": !sent.is_empty(), "operations": sent }))
+}
+
+async fn maybe_send_teams_start_callback(
+    state: &AppState,
+    integration_event_id: &str,
+    session_id: &str,
+) -> Result<Value, ApiError> {
+    let Some(url) = &state.config.teams_callback_url else {
+        return Ok(json!({ "sent": false, "reason": "disabled" }));
+    };
+    let event = state
+        .database
+        .integration_event(integration_event_id)?
+        .ok_or_else(|| ApiError::not_found("integration event not found"))?;
+    let response = reqwest::Client::new()
+        .post(url)
+        .json(&json!({
+            "type": "message",
+            "text": format!("Open-Inspect started session `{session_id}`."),
+            "integrationEventId": integration_event_id,
+            "sessionId": session_id,
+            "conversation": event.payload.get("conversation"),
+            "replyToId": event.payload.get("replyToId"),
+            "serviceUrl": event.payload.get("serviceUrl"),
+        }))
+        .send()
+        .await
+        .map_err(|error| {
+            ApiError::bad_gateway(format!("Teams callback request failed: {error}"))
+        })?;
+    let status = response.status().as_u16();
+    state.database.record_provider_operation(
+        session_id,
+        "teams",
+        "send_activity",
+        json!({ "url": url }),
+        Some(json!({ "httpStatus": status })),
+        if response.status().is_success() {
+            "completed"
+        } else {
+            "failed"
+        },
+    )?;
+    Ok(json!({ "sent": true, "httpStatus": status }))
+}
+
+fn url_path_escape(value: &str) -> String {
+    let mut escaped = String::new();
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                escaped.push(byte as char);
+            }
+            _ => escaped.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    escaped
+}
+
 fn integration_user_id(source: &str, user: Option<&IntegrationUser>) -> String {
     user.and_then(|user| user.id.clone())
         .or_else(|| user.and_then(|user| user.login.clone()))
@@ -1601,6 +2270,20 @@ impl ApiError {
         }
     }
 
+    fn unauthorized(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::UNAUTHORIZED,
+            message: message.into(),
+        }
+    }
+
+    fn bad_gateway(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::BAD_GATEWAY,
+            message: message.into(),
+        }
+    }
+
     fn range_not_satisfiable(size: usize) -> Self {
         Self {
             status: StatusCode::RANGE_NOT_SATISFIABLE,
@@ -1665,6 +2348,7 @@ mod tests {
     };
     use std::sync::Arc;
     use tokio::net::TcpListener;
+    use tokio::sync::Mutex;
     use tokio_tungstenite::{
         connect_async,
         tungstenite::{Message as TungsteniteMessage, client::IntoClientRequest},
@@ -1697,6 +2381,11 @@ mod tests {
                 aw_gateway_token: None,
                 github_web_base_url: "https://github.internal".into(),
                 gitlab_web_base_url: "https://gitlab.internal".into(),
+                gitlab_api_base_url: "https://gitlab.internal/api/v4".into(),
+                gitlab_webhook_secret: None,
+                gitlab_callbacks_enabled: false,
+                teams_activity_secret: None,
+                teams_callback_url: None,
                 local_repos,
             },
             sessions: SessionManager::new(
@@ -1716,6 +2405,47 @@ mod tests {
             axum::serve(listener, app).await.unwrap();
         });
         (format!("ws://{addr}"), handle)
+    }
+
+    #[derive(Debug)]
+    struct CapturedHttpRequest {
+        path: String,
+        private_token: Option<String>,
+        body: String,
+    }
+
+    async fn serve_capture_app() -> (
+        String,
+        Arc<Mutex<Vec<CapturedHttpRequest>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let app = Router::new().fallback({
+            let captured = captured.clone();
+            move |uri: axum::http::Uri, headers: HeaderMap, body: Bytes| {
+                let captured = captured.clone();
+                async move {
+                    captured.lock().await.push(CapturedHttpRequest {
+                        path: uri
+                            .path_and_query()
+                            .map(|path| path.as_str().to_string())
+                            .unwrap_or_else(|| uri.path().to_string()),
+                        private_token: headers
+                            .get("private-token")
+                            .and_then(|value| value.to_str().ok())
+                            .map(ToOwned::to_owned),
+                        body: String::from_utf8(body.to_vec()).unwrap(),
+                    });
+                    (StatusCode::CREATED, Json(json!({ "ok": true })))
+                }
+            }
+        });
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        (format!("http://{addr}"), captured, handle)
     }
 
     fn create_test_session(database: &Database) -> (String, String) {
@@ -1944,6 +2674,183 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn gitlab_webhook_verifies_secret_and_creates_session() {
+        let mut state = test_state_with_repos(vec![LocalRepo {
+            provider: crate::config::ScmProviderKind::GitLab,
+            owner: "platform".into(),
+            name: "service".into(),
+            default_branch: "main".into(),
+        }]);
+        state.config.gitlab_webhook_secret = Some("gitlab-secret".into());
+        let app = build_router(state.clone());
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/integrations/gitlab/webhook")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header("x-gitlab-token", "wrong-secret")
+                    .body(Body::from(
+                        json!({
+                            "object_kind": "note",
+                            "project": { "path_with_namespace": "platform/service" },
+                            "object_attributes": { "id": 111, "note": "@open-inspect ignored" }
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/integrations/gitlab/webhook")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header("x-gitlab-token", "gitlab-secret")
+                    .header("x-gitlab-event", "Note Hook")
+                    .header("x-gitlab-webhook-uuid", "gitlab-hook-1")
+                    .body(Body::from(
+                        json!({
+                            "object_kind": "note",
+                            "event_type": "note",
+                            "user": {
+                                "id": 42,
+                                "username": "dev",
+                                "name": "Dev User",
+                                "email": "dev@example.test"
+                            },
+                            "project": {
+                                "path_with_namespace": "platform/service",
+                                "web_url": "https://gitlab.internal/platform/service"
+                            },
+                            "object_attributes": {
+                                "id": 111,
+                                "note": "@open-inspect please review this MR",
+                                "url": "https://gitlab.internal/platform/service/-/merge_requests/7#note_111"
+                            },
+                            "merge_request": {
+                                "iid": 7,
+                                "source_branch": "feature/demo",
+                                "last_commit": { "id": "abc123" }
+                            }
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        let value: Value = serde_json::from_slice(&body).unwrap();
+        let session_id = value["sessionId"].as_str().unwrap();
+        let event_id = value["integrationEventId"].as_str().unwrap();
+
+        let session = state.database.session(session_id).unwrap().unwrap();
+        assert_eq!(
+            session.repo_provider,
+            crate::config::ScmProviderKind::GitLab
+        );
+        assert_eq!(session.repo_owner, "platform");
+        assert_eq!(session.repo_name, "service");
+        assert_eq!(session.branch_name.as_deref(), Some("feature/demo"));
+        assert_eq!(session.spawn_source, "gitlab");
+
+        let event = state.database.integration_event(event_id).unwrap().unwrap();
+        assert_eq!(event.external_id.as_deref(), Some("gitlab-hook-1"));
+        assert_eq!(event.session_id.as_deref(), Some(session_id));
+        assert_eq!(event.status, "session_created");
+
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let messages = state.database.list_messages(session_id).unwrap();
+        assert_eq!(messages[0].content, "please review this MR");
+    }
+
+    #[tokio::test]
+    async fn gitlab_webhook_can_post_dummy_gitlab_callbacks() {
+        let (base_url, captured, server) = serve_capture_app().await;
+        let mut state = test_state_with_repos(vec![LocalRepo {
+            provider: crate::config::ScmProviderKind::GitLab,
+            owner: "platform".into(),
+            name: "service".into(),
+            default_branch: "main".into(),
+        }]);
+        state.config.gitlab_api_base_url = base_url;
+        state.config.gitlab_callbacks_enabled = true;
+        state
+            .database
+            .set_repo_secrets(
+                state.secret_cipher.as_ref().unwrap(),
+                &crate::config::ScmProviderKind::GitLab,
+                "platform",
+                "service",
+                [("GITLAB_TOKEN".to_string(), "glpat_private".to_string())]
+                    .into_iter()
+                    .collect(),
+            )
+            .unwrap();
+        let app = build_router(state);
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/integrations/gitlab/webhook")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header("x-gitlab-event", "Merge Request Hook")
+                    .header("x-gitlab-webhook-uuid", "gitlab-callback-hook-1")
+                    .body(Body::from(
+                        json!({
+                            "object_kind": "merge_request",
+                            "user": { "id": 42, "username": "dev" },
+                            "project": { "path_with_namespace": "platform/service" },
+                            "object_attributes": {
+                                "id": 222,
+                                "iid": 7,
+                                "title": "Callback smoke",
+                                "source_branch": "feature/callbacks",
+                                "last_commit": { "id": "abc123" }
+                            }
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        let value: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["callback"]["sent"], true);
+
+        let requests = captured.lock().await;
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0].private_token.as_deref(), Some("glpat_private"));
+        assert!(
+            requests[0]
+                .path
+                .contains("/projects/platform%2Fservice/merge_requests/7/notes")
+        );
+        assert!(requests[0].body.contains("Open-Inspect+started+session"));
+        assert!(
+            requests[1]
+                .path
+                .contains("/projects/platform%2Fservice/statuses/abc123")
+        );
+        assert!(requests[1].body.contains("state=pending"));
+        drop(requests);
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn teams_integration_message_is_durable_and_creates_session() {
         let state = test_state();
         let app = build_router(state.clone());
@@ -2016,6 +2923,133 @@ mod tests {
         let value: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(value["events"].as_array().unwrap().len(), 1);
         assert_eq!(value["events"][0]["source"], "teams");
+    }
+
+    #[tokio::test]
+    async fn teams_activity_verifies_secret_and_creates_session() {
+        let mut state = test_state();
+        state.config.teams_activity_secret = Some("teams-secret".into());
+        let app = build_router(state.clone());
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/integrations/teams/activities")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::AUTHORIZATION, "Bearer wrong-secret")
+                    .body(Body::from(
+                        json!({
+                            "type": "message",
+                            "text": "<at>Open-Inspect</at> /inspect ignored",
+                            "channelData": { "openInspect": { "repo": "github:acme/api" } }
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/integrations/teams/activities")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::AUTHORIZATION, "Bearer teams-secret")
+                    .body(Body::from(
+                        json!({
+                            "type": "message",
+                            "id": "activity-1",
+                            "serviceUrl": "https://smba.trafficmanager.net/amer/",
+                            "conversation": { "id": "conversation-1" },
+                            "from": {
+                                "id": "aad-user-1",
+                                "name": "Teams User",
+                                "userPrincipalName": "teams@example.test"
+                            },
+                            "text": "<at>Open-Inspect</at> /inspect Handle this Teams request",
+                            "channelData": {
+                                "team": { "id": "team-1" },
+                                "channel": { "id": "channel-1" },
+                                "openInspect": { "repo": "github:acme/api" }
+                            }
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        let value: Value = serde_json::from_slice(&body).unwrap();
+        let session_id = value["sessionId"].as_str().unwrap();
+        let event_id = value["integrationEventId"].as_str().unwrap();
+
+        let session = state.database.session(session_id).unwrap().unwrap();
+        assert_eq!(session.spawn_source, "teams");
+        let event = state.database.integration_event(event_id).unwrap().unwrap();
+        assert_eq!(event.source, "teams");
+        assert_eq!(event.external_id.as_deref(), Some("activity-1"));
+        assert_eq!(event.session_id.as_deref(), Some(session_id));
+
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let messages = state.database.list_messages(session_id).unwrap();
+        assert_eq!(messages[0].content, "Handle this Teams request");
+    }
+
+    #[tokio::test]
+    async fn teams_activity_can_post_dummy_callback() {
+        let (callback_url, captured, server) = serve_capture_app().await;
+        let mut state = test_state();
+        state.config.teams_callback_url = Some(callback_url);
+        let app = build_router(state);
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/integrations/teams/activities")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({
+                            "type": "message",
+                            "id": "activity-callback-1",
+                            "serviceUrl": "https://smba.trafficmanager.net/amer/",
+                            "conversation": { "id": "conversation-1" },
+                            "replyToId": "activity-callback-1",
+                            "from": { "id": "aad-user-1", "name": "Teams User" },
+                            "text": "<at>Open Inspect</at> /inspect run callback smoke",
+                            "channelData": {
+                                "team": { "id": "team-1" },
+                                "channel": { "id": "channel-1" },
+                                "openInspect": { "repo": "github:acme/api" }
+                            }
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        let value: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["callback"]["sent"], true);
+
+        let requests = captured.lock().await;
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].path, "/");
+        assert!(requests[0].body.contains("Open-Inspect started session"));
+        assert!(requests[0].body.contains("conversation-1"));
+        drop(requests);
+        server.abort();
     }
 
     #[tokio::test]
@@ -2160,6 +3194,11 @@ mod tests {
                 aw_gateway_token: None,
                 github_web_base_url: "https://github.internal".into(),
                 gitlab_web_base_url: "https://gitlab.internal".into(),
+                gitlab_api_base_url: "https://gitlab.internal/api/v4".into(),
+                gitlab_webhook_secret: None,
+                gitlab_callbacks_enabled: false,
+                teams_activity_secret: None,
+                teams_callback_url: None,
                 local_repos: vec![LocalRepo {
                     provider: crate::config::ScmProviderKind::GitLab,
                     owner: "group".into(),
@@ -2295,6 +3334,11 @@ mod tests {
                 aw_gateway_token: None,
                 github_web_base_url: "https://github.internal".into(),
                 gitlab_web_base_url: "https://gitlab.internal".into(),
+                gitlab_api_base_url: "https://gitlab.internal/api/v4".into(),
+                gitlab_webhook_secret: None,
+                gitlab_callbacks_enabled: false,
+                teams_activity_secret: None,
+                teams_callback_url: None,
                 local_repos: vec![LocalRepo {
                     provider: crate::config::ScmProviderKind::GitLab,
                     owner: "group".into(),

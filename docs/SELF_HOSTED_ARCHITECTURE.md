@@ -264,6 +264,13 @@ The credential broker expects provider-specific secrets:
 - GitHub: `GITHUB_TOKEN`, returned with username `x-access-token`
 - GitLab: `GITLAB_TOKEN`, returned with username `oauth2`
 
+Private GitLab instances are first-class configuration, not special cases:
+
+- `OI_GITLAB_WEB_BASE_URL` controls manually generated merge-request URLs
+- `OI_GITLAB_API_BASE_URL` controls outbound note/status callback calls
+- `OI_GITLAB_WEBHOOK_SECRET` verifies inbound `X-Gitlab-Token` when configured
+- repo/global `GITLAB_TOKEN` secrets scope API callbacks and sandbox clone credentials
+
 The PR/MR route intentionally persists a local artifact instead of calling hosted APIs. Full API
 creation can be layered behind the same local SCM boundary later, with mocked provider tests by
 default and manually enabled integration tests only when credentials are supplied.
@@ -282,12 +289,16 @@ valid IDs in request order, and rejects empty model sets.
 GitLab ingress starts as a normalized local endpoint:
 
 - `POST /integrations/gitlab/events`
+- `POST /integrations/gitlab/webhook`
 - raw inbound payload persisted in SQLite `integration_events`
 - project path mapped to provider-explicit local repo config
+- webhook token verification through `OI_GITLAB_WEBHOOK_SECRET`
+- bot-command extraction from notes/comments and merge-request payloads
 - prompt-to-session creation through the same durable session path as the web app
+- optional GitLab API callbacks, gated by `OI_GITLAB_ENABLE_CALLBACKS` and `GITLAB_TOKEN`
 
-Hosted GitLab signature verification, comment parsing variants, and MR comment/status callbacks stay
-behind this local boundary. Default tests exercise only the normalized local endpoint.
+Default tests exercise the webhook and callback logic with dummy local APIs. They do not call a live
+GitLab instance.
 
 ### Microsoft Teams
 
@@ -296,13 +307,20 @@ Microsoft Teams is a bot integration, not part of the core session runtime.
 Teams ingress starts as a normalized local endpoint:
 
 - `POST /integrations/teams/messages`
+- `POST /integrations/teams/activities`
 - raw inbound payload persisted in SQLite `integration_events`
 - team/channel/conversation/message IDs retained in the event payload
+- Bot Framework-style message activity parsing
+- optional shared-secret verification through `OI_TEAMS_ACTIVITY_SECRET`
+- explicit repository routing through `channelData.openInspect.repo`
 - prompt-to-session creation through the same durable session path as the web app
+- optional dummy/local callback through `OI_TEAMS_CALLBACK_URL`
 
-Hosted Microsoft Graph or Bot Framework callbacks stay behind this local boundary. Default tests
-exercise only the normalized local endpoint. Slack and Linear workers should not be ported first;
-future adapters should use the same durable integration-event table and local session creation path.
+Full Microsoft Entra ID/Bot Framework JWT validation, bot registration, token acquisition, and
+proactive-message delivery stay in a thin adapter in front of this route. Default tests exercise the
+activity parsing and callback shape with dummy local APIs. Slack and Linear workers should not be
+ported first; future adapters should use the same durable integration-event table and local session
+creation path.
 
 ## Local API Surface
 
@@ -312,7 +330,9 @@ The self-hosted control plane starts with the API subset needed for local operat
 - `GET /repos`
 - `GET /integrations/events`
 - `POST /integrations/gitlab/events`
+- `POST /integrations/gitlab/webhook`
 - `POST /integrations/teams/messages`
+- `POST /integrations/teams/activities`
 - `GET /repos/:provider/:owner/:name/branches`
 - `GET /secrets`
 - `PUT /secrets`

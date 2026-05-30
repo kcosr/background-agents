@@ -131,7 +131,12 @@ Deliverables:
 
 - internal bot session API
 - normalized local GitLab ingress
+- GitLab webhook route with shared-secret verification
+- optional GitLab merge-request note and commit-status callbacks through configured private/public
+  GitLab API base URLs
 - normalized local Microsoft Teams ingress
+- Teams Bot Framework-style activity route with local shared-secret verification
+- optional Teams callback hook for dummy/local smoke coverage
 - durable integration-event storage in SQLite
 - optional Slack/Linear self-hosted adapters
 
@@ -139,7 +144,8 @@ Exit criteria:
 
 - bot integrations create sessions through the same durable API as the web app
 - raw inbound integration payloads are persisted locally
-- hosted completion callbacks are added behind the same local integration boundary
+- GitLab callbacks are mock-tested locally and disabled by default
+- Teams callback shape is mock-tested locally, with full Bot Framework auth delegated to an adapter
 
 ## Migration Rules
 
@@ -154,7 +160,8 @@ Exit criteria:
 These are intentionally deferred until the remaining local runtime surfaces are stable:
 
 - whether SQLite secrets use an environment master key or a file-backed master key
-- whether Teams is implemented as a bot framework app or incoming webhook workflow
+- how to package the Teams Bot Framework adapter and Entra ID credential flow around the durable
+  local activity route
 - whether aw-gateway needs new first-class APIs for environment injection and service URLs
 
 ## Current Implementation Status
@@ -182,7 +189,11 @@ Implemented:
 - sandbox WebSocket authentication, command dispatch, event ingest, and ACK response
 - durable integration-event table
 - normalized local GitLab ingress route that creates sessions and enqueues prompts
+- GitLab webhook route with `X-Gitlab-Token` verification and private-instance API base config
+- optional GitLab merge-request note and commit-status callbacks through `GITLAB_TOKEN`
 - normalized local Teams ingress route that creates sessions and enqueues prompts
+- Teams Bot Framework-style activity route with shared-secret verification and explicit repo routing
+- optional dummy Teams callback hook
 - mocked local sandbox provider
 - contract-tested `aw-gateway` HTTP adapter with target/session id/bearer auth support
 - local `aw-gateway` Open-Inspect sandbox image and target config examples
@@ -196,6 +207,8 @@ Implemented:
 Not implemented yet:
 
 - hosted PR/MR API creation
-- hosted GitLab webhook signature verification, comment callbacks, and MR status updates
-- hosted Microsoft Graph/Bot Framework callbacks
+- full GitLab App/OAuth installation management; private GitLab uses configured URLs and repo/global
+  tokens today
+- full Microsoft Teams app manifest, Entra ID/Bot Framework JWT validation, token acquisition, and
+  proactive-message delivery
 - manual end-to-end aw-gateway container smoke test

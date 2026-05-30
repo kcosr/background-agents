@@ -60,6 +60,11 @@ pub struct Config {
     pub aw_gateway_token: Option<String>,
     pub github_web_base_url: String,
     pub gitlab_web_base_url: String,
+    pub gitlab_api_base_url: String,
+    pub gitlab_webhook_secret: Option<String>,
+    pub gitlab_callbacks_enabled: bool,
+    pub teams_activity_secret: Option<String>,
+    pub teams_callback_url: Option<String>,
     pub local_repos: Vec<LocalRepo>,
 }
 
@@ -106,6 +111,19 @@ impl Config {
             env::var("OI_GITHUB_WEB_BASE_URL").unwrap_or_else(|_| "https://github.com".to_string());
         let gitlab_web_base_url =
             env::var("OI_GITLAB_WEB_BASE_URL").unwrap_or_else(|_| "https://gitlab.com".to_string());
+        let gitlab_api_base_url = env::var("OI_GITLAB_API_BASE_URL")
+            .unwrap_or_else(|_| "https://gitlab.com/api/v4".to_string());
+        let gitlab_webhook_secret = env::var("OI_GITLAB_WEBHOOK_SECRET")
+            .ok()
+            .filter(|value| !value.trim().is_empty());
+        let gitlab_callbacks_enabled =
+            parse_bool_env(&env::var("OI_GITLAB_ENABLE_CALLBACKS").unwrap_or_default());
+        let teams_activity_secret = env::var("OI_TEAMS_ACTIVITY_SECRET")
+            .ok()
+            .filter(|value| !value.trim().is_empty());
+        let teams_callback_url = env::var("OI_TEAMS_CALLBACK_URL")
+            .ok()
+            .filter(|value| !value.trim().is_empty());
         let local_repos = parse_local_repos(&env::var("OI_LOCAL_REPOS").unwrap_or_default())?;
 
         Ok(Self {
@@ -120,9 +138,21 @@ impl Config {
             aw_gateway_token,
             github_web_base_url,
             gitlab_web_base_url,
+            gitlab_api_base_url,
+            gitlab_webhook_secret,
+            gitlab_callbacks_enabled,
+            teams_activity_secret,
+            teams_callback_url,
             local_repos,
         })
     }
+}
+
+fn parse_bool_env(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes" | "on"
+    )
 }
 
 pub fn parse_secret_key(value: &str) -> anyhow::Result<[u8; 32]> {

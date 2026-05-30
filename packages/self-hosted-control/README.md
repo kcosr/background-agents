@@ -31,6 +31,11 @@ Useful environment variables:
 - `OI_AW_GATEWAY_TOKEN`
 - `OI_GITHUB_WEB_BASE_URL`
 - `OI_GITLAB_WEB_BASE_URL`
+- `OI_GITLAB_API_BASE_URL`
+- `OI_GITLAB_WEBHOOK_SECRET`
+- `OI_GITLAB_ENABLE_CALLBACKS=true|false`
+- `OI_TEAMS_ACTIVITY_SECRET`
+- `OI_TEAMS_CALLBACK_URL`
 - `OI_LOCAL_REPOS=github:owner/name:main,gitlab:group/project:trunk`
 
 Default tests are local-only and use temp SQLite databases plus mocked providers.
@@ -105,17 +110,35 @@ the corresponding provider.
 
 ## Integrations
 
-GitLab and Teams ingress is local and normalized. These routes do not call GitLab, Microsoft Graph,
-or Teams APIs in default operation or tests. They persist the raw inbound payload in SQLite, create
-a session, enqueue the prompt, and link the integration event to the session:
+GitLab and Teams ingress is local and normalized. They persist the raw inbound payload in SQLite,
+create a session, enqueue the prompt, and link the integration event to the session:
 
 ```text
 POST /integrations/gitlab/events
+POST /integrations/gitlab/webhook
 POST /integrations/teams/messages
+POST /integrations/teams/activities
 GET  /integrations/events?source=gitlab|teams
 ```
 
-GitLab input uses a project path and always creates a GitLab-backed session:
+GitLab input uses a project path and always creates a GitLab-backed session. For a privately hosted
+GitLab instance, set both web/API bases, for example:
+
+```bash
+export OI_GITLAB_WEB_BASE_URL=https://gitlab.internal
+export OI_GITLAB_API_BASE_URL=https://gitlab.internal/api/v4
+export OI_GITLAB_WEBHOOK_SECRET=shared-webhook-token
+```
+
+`POST /integrations/gitlab/webhook` accepts GitLab webhook payloads with `X-Gitlab-Event`,
+`X-Gitlab-Webhook-UUID`, and optional `X-Gitlab-Token` verification. It recognizes bot commands
+starting with `@open-inspect`, `/open-inspect`, `/inspect`, or `open-inspect:`; otherwise it creates
+a review prompt from the GitLab event title. When `OI_GITLAB_ENABLE_CALLBACKS=true` and a repo or
+global `GITLAB_TOKEN` secret is configured, the daemon can call the configured GitLab API base to
+post a merge-request note and pending commit status. Tests cover this with a dummy local HTTP API,
+not a live GitLab server.
+
+The lower-level normalized route remains useful for trusted internal adapters:
 
 ```json
 {
@@ -126,7 +149,12 @@ GitLab input uses a project path and always creates a GitLab-backed session:
 }
 ```
 
-Teams input includes the target repository explicitly:
+Teams input includes the target repository explicitly. `POST /integrations/teams/activities` accepts
+Bot Framework-style message activities, verifies `Authorization: Bearer $OI_TEAMS_ACTIVITY_SECRET`
+or `X-Open-Inspect-Teams-Secret` when configured, and expects
+`channelData.openInspect.repo = "provider:owner/name"` because Teams messages do not inherently
+identify a repository. `OI_TEAMS_CALLBACK_URL` enables a local/dummy callback endpoint for smoke
+tests and future Bot Framework reply plumbing.
 
 ```json
 {
@@ -138,8 +166,9 @@ Teams input includes the target repository explicitly:
 }
 ```
 
-Hosted webhook signature verification, Graph/Bot Framework callbacks, and GitLab/MR comment updates
-belong behind the same local integration boundary and are not run by default tests.
+The Teams path currently stops short of full Microsoft Entra ID/Bot Framework JWT validation and
+proactive-message token acquisition. Those should sit in a small adapter in front of this durable
+activity route.
 
 ## Model Preferences
 
