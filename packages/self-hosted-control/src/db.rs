@@ -463,6 +463,24 @@ impl Database {
             )
             .optional()?;
         if let Some(id) = existing {
+            conn.execute(
+                "UPDATE participants
+                 SET
+                   scm_user_id = COALESCE(?2, scm_user_id),
+                   scm_login = COALESCE(?3, scm_login),
+                   scm_name = COALESCE(?4, scm_name),
+                   scm_email = COALESCE(?5, scm_email),
+                   avatar_url = COALESCE(?6, avatar_url)
+                 WHERE id = ?1",
+                params![
+                    id,
+                    input.scm_user_id,
+                    input.scm_login,
+                    input.scm_name,
+                    input.scm_email,
+                    input.avatar_url,
+                ],
+            )?;
             return Ok(id);
         }
 
@@ -1735,6 +1753,67 @@ mod tests {
             db.validate_ws_token(&session.id, "wrong")
                 .unwrap()
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn upsert_participant_coalesces_new_identity_fields() {
+        let db = Database::in_memory().unwrap();
+        let owner_participant_id = Uuid::new_v4().to_string();
+        let session = db
+            .create_session(NewSession {
+                repo_provider: crate::config::ScmProviderKind::GitHub,
+                repo_owner: "acme".into(),
+                repo_name: "api".into(),
+                base_branch: "main".into(),
+                branch: None,
+                title: None,
+                model: None,
+                reasoning_effort: None,
+                spawn_source: "user".into(),
+                owner_participant_id,
+                user_id: "user-1".into(),
+                scm_user_id: None,
+                scm_login: None,
+                scm_name: None,
+                scm_email: None,
+                avatar_url: None,
+            })
+            .unwrap();
+
+        let first_id = db
+            .upsert_participant(
+                &session.id,
+                ParticipantInput {
+                    user_id: "user-2".into(),
+                    scm_user_id: None,
+                    scm_login: None,
+                    scm_name: None,
+                    scm_email: None,
+                    avatar_url: None,
+                },
+            )
+            .unwrap();
+        let second_id = db
+            .upsert_participant(
+                &session.id,
+                ParticipantInput {
+                    user_id: "user-2".into(),
+                    scm_user_id: Some("scm-2".into()),
+                    scm_login: Some("user-two".into()),
+                    scm_name: Some("User Two".into()),
+                    scm_email: Some("two@example.test".into()),
+                    avatar_url: Some("https://avatar.test/two.png".into()),
+                },
+            )
+            .unwrap();
+
+        assert_eq!(first_id, second_id);
+        let participant = db.participant_presence(&first_id).unwrap().unwrap();
+        assert_eq!(participant.name, "User Two");
+        assert_eq!(
+            participant.avatar,
+            Some("https://avatar.test/two.png".into())
         );
     }
 

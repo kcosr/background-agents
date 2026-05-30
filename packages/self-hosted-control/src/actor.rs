@@ -144,6 +144,25 @@ impl SessionActorHandle {
             .await?;
         Ok(())
     }
+
+    pub async fn participant_presence(
+        &self,
+        participant_id: String,
+        status: String,
+    ) -> anyhow::Result<()> {
+        self.tx
+            .send(ActorCommand::ParticipantPresence {
+                participant_id,
+                status,
+            })
+            .await?;
+        Ok(())
+    }
+
+    pub async fn typing(&self) -> anyhow::Result<()> {
+        self.tx.send(ActorCommand::Typing).await?;
+        Ok(())
+    }
 }
 
 enum ActorCommand {
@@ -168,6 +187,11 @@ enum ActorCommand {
     ParticipantDisconnected {
         participant_id: String,
     },
+    ParticipantPresence {
+        participant_id: String,
+        status: String,
+    },
+    Typing,
     Stop,
 }
 
@@ -240,6 +264,14 @@ impl SessionActor {
                     self.handle_participant_disconnected(&participant_id);
                     Ok(())
                 }
+                ActorCommand::ParticipantPresence {
+                    participant_id,
+                    status,
+                } => {
+                    self.handle_participant_presence(&participant_id, status);
+                    Ok(())
+                }
+                ActorCommand::Typing => self.handle_typing().await,
                 ActorCommand::Stop => self.send_to_sandbox(json!({ "type": "stop" })).await,
             };
 
@@ -505,11 +537,49 @@ impl SessionActor {
         };
         entry.connection_count = entry.connection_count.saturating_sub(1);
         if entry.connection_count == 0 {
-            self.active_participants.remove(participant_id);
+            let removed = self.active_participants.remove(participant_id);
+            if let Some(removed) = removed {
+                self.broadcast(ServerMessage::PresenceLeave {
+                    user_id: removed.participant.user_id,
+                });
+            }
+            return;
         }
         self.broadcast(ServerMessage::PresenceUpdate {
             participants: self.active_presence(),
         });
+    }
+
+    fn handle_participant_presence(&mut self, participant_id: &str, status: String) {
+        let Some(entry) = self.active_participants.get_mut(participant_id) else {
+            return;
+        };
+        entry.participant.status = normalize_presence_status(&status).to_string();
+        entry.participant.last_seen = crate::db::now_ms();
+        self.broadcast(ServerMessage::PresenceUpdate {
+            participants: self.active_presence(),
+        });
+    }
+
+    async fn handle_typing(&mut self) -> anyhow::Result<()> {
+        if self.sandbox_tx.is_some() || self.sandbox_is_starting()? {
+            return Ok(());
+        }
+        self.broadcast(ServerMessage::SandboxWarming);
+        self.ensure_sandbox().await
+    }
+
+    fn sandbox_is_starting(&self) -> anyhow::Result<bool> {
+        Ok(self
+            .database
+            .sandbox(&self.session_id)?
+            .map(|sandbox| {
+                !matches!(
+                    sandbox.status,
+                    SandboxStatus::Failed | SandboxStatus::Stale | SandboxStatus::Stopped
+                )
+            })
+            .unwrap_or(false))
     }
 
     fn active_presence(&self) -> Vec<ParticipantPresence> {
@@ -528,6 +598,13 @@ impl SessionActor {
 
     fn broadcast(&self, message: ServerMessage) {
         let _ = self.broadcast_tx.send(message);
+    }
+}
+
+fn normalize_presence_status(status: &str) -> &str {
+    match status {
+        "active" | "idle" | "away" => status,
+        _ => "active",
     }
 }
 

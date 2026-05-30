@@ -1433,7 +1433,13 @@ async fn client_socket(state: AppState, session_id: String, socket: WebSocket) {
                                 let _ = send_server_message(&mut sender, &ServerMessage::HistoryPage { items, has_more, cursor }).await;
                             }
                         }
-                        Ok(ClientMessage::Typing | ClientMessage::Presence { .. } | ClientMessage::Subscribe { .. }) => {}
+                        Ok(ClientMessage::Typing) => {
+                            let _ = actor.typing().await;
+                        }
+                        Ok(ClientMessage::Presence { status, .. }) => {
+                            let _ = actor.participant_presence(subscribed_id.clone(), status).await;
+                        }
+                        Ok(ClientMessage::Subscribe { .. }) => {}
                         Err(error) => {
                             let _ = send_server_message(&mut sender, &ServerMessage::Error {
                                 code: "bad_message".into(),
@@ -3909,8 +3915,195 @@ mod tests {
 
         ws_2.close(None).await.unwrap();
         let update = next_ws_json(&mut ws_1).await;
+        assert_eq!(update["type"], "presence_leave");
+        assert_eq!(update["userId"], "user-2");
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn browser_websocket_keeps_presence_when_duplicate_tab_closes() {
+        let state = test_state();
+        let (session_id, participant_id) = create_test_session(&state.database);
+        let token_1 = state
+            .database
+            .create_ws_token(&session_id, &participant_id)
+            .unwrap();
+        let token_2 = state
+            .database
+            .create_ws_token(&session_id, &participant_id)
+            .unwrap();
+        let app = build_router(state);
+        let (base_url, server) = serve_live_app(app).await;
+
+        let (mut ws_1, _) = connect_async(format!("{base_url}/sessions/{session_id}/ws"))
+            .await
+            .unwrap();
+        ws_1.send(TungsteniteMessage::Text(
+            json!({
+                "type": "subscribe",
+                "token": token_1,
+                "clientId": "client-1"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(next_ws_json(&mut ws_1).await["type"], "subscribed");
+        assert_eq!(next_ws_json(&mut ws_1).await["type"], "presence_sync");
+
+        let (mut ws_2, _) = connect_async(format!("{base_url}/sessions/{session_id}/ws"))
+            .await
+            .unwrap();
+        ws_2.send(TungsteniteMessage::Text(
+            json!({
+                "type": "subscribe",
+                "token": token_2,
+                "clientId": "client-2"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(next_ws_json(&mut ws_2).await["type"], "subscribed");
+        assert_eq!(next_ws_json(&mut ws_2).await["type"], "presence_sync");
+
+        let update = next_ws_json(&mut ws_1).await;
         assert_eq!(update["type"], "presence_update");
         assert_eq!(update["participants"].as_array().unwrap().len(), 1);
+
+        ws_2.close(None).await.unwrap();
+        let update = next_ws_json(&mut ws_1).await;
+        assert_eq!(update["type"], "presence_update");
+        assert_eq!(update["participants"].as_array().unwrap().len(), 1);
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn browser_websocket_broadcasts_presence_status_changes() {
+        let state = test_state();
+        let (session_id, participant_id) = create_test_session(&state.database);
+        let token_1 = state
+            .database
+            .create_ws_token(&session_id, &participant_id)
+            .unwrap();
+        let participant_2 = state
+            .database
+            .upsert_participant(
+                &session_id,
+                ParticipantInput {
+                    user_id: "user-2".into(),
+                    scm_user_id: None,
+                    scm_login: Some("second".into()),
+                    scm_name: Some("Second User".into()),
+                    scm_email: None,
+                    avatar_url: None,
+                },
+            )
+            .unwrap();
+        let token_2 = state
+            .database
+            .create_ws_token(&session_id, &participant_2)
+            .unwrap();
+        let app = build_router(state);
+        let (base_url, server) = serve_live_app(app).await;
+
+        let (mut ws_1, _) = connect_async(format!("{base_url}/sessions/{session_id}/ws"))
+            .await
+            .unwrap();
+        ws_1.send(TungsteniteMessage::Text(
+            json!({
+                "type": "subscribe",
+                "token": token_1,
+                "clientId": "client-1"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(next_ws_json(&mut ws_1).await["type"], "subscribed");
+        assert_eq!(next_ws_json(&mut ws_1).await["type"], "presence_sync");
+
+        let (mut ws_2, _) = connect_async(format!("{base_url}/sessions/{session_id}/ws"))
+            .await
+            .unwrap();
+        ws_2.send(TungsteniteMessage::Text(
+            json!({
+                "type": "subscribe",
+                "token": token_2,
+                "clientId": "client-2"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(next_ws_json(&mut ws_2).await["type"], "subscribed");
+        assert_eq!(next_ws_json(&mut ws_2).await["type"], "presence_sync");
+        assert_eq!(next_ws_json(&mut ws_1).await["type"], "presence_update");
+
+        ws_2.send(TungsteniteMessage::Text(
+            json!({
+                "type": "presence",
+                "status": "idle"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+
+        let update = next_ws_json(&mut ws_1).await;
+        assert_eq!(update["type"], "presence_update");
+        let participants = update["participants"].as_array().unwrap();
+        let second = participants
+            .iter()
+            .find(|participant| participant["userId"] == "user-2")
+            .unwrap();
+        assert_eq!(second["status"], "idle");
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn browser_typing_warms_sandbox() {
+        let state = test_state();
+        let (session_id, participant_id) = create_test_session(&state.database);
+        let token = state
+            .database
+            .create_ws_token(&session_id, &participant_id)
+            .unwrap();
+        let app = build_router(state);
+        let (base_url, server) = serve_live_app(app).await;
+
+        let (mut ws, _) = connect_async(format!("{base_url}/sessions/{session_id}/ws"))
+            .await
+            .unwrap();
+        ws.send(TungsteniteMessage::Text(
+            json!({
+                "type": "subscribe",
+                "token": token,
+                "clientId": "client-1"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(next_ws_json(&mut ws).await["type"], "subscribed");
+        assert_eq!(next_ws_json(&mut ws).await["type"], "presence_sync");
+
+        ws.send(TungsteniteMessage::Text(
+            json!({ "type": "typing" }).to_string().into(),
+        ))
+        .await
+        .unwrap();
+
+        assert_eq!(next_ws_json(&mut ws).await["type"], "sandbox_warming");
 
         server.abort();
     }

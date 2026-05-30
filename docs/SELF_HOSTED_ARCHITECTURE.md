@@ -72,12 +72,17 @@ The actor owns:
 
 - browser WebSocket subscribers
 - one sandbox WebSocket
+- active participant presence
 - prompt queue dispatch
 - processing status
 - event broadcasts
 - sandbox lifecycle transitions
 
 The actor does not own canonical data. It writes state changes to SQLite before broadcasting them.
+Live presence is intentionally process-local: durable participant rows are stored in SQLite for
+identity and attribution, while current active/idle/left state is rebuilt as browsers reconnect.
+Typing messages mirror the cloud control plane behavior by warming/spawning a sandbox when no
+sandbox is connected yet.
 
 ### Sandbox Provider
 

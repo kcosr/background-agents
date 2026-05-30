@@ -329,6 +329,10 @@ pub enum ServerMessage {
     PresenceUpdate {
         participants: Vec<ParticipantPresence>,
     },
+    PresenceLeave {
+        user_id: String,
+    },
+    SandboxWarming,
     SandboxStatus {
         status: SandboxStatus,
     },

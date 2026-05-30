@@ -188,6 +188,8 @@ Implemented:
 - provider-aware session sidebar repository and branch links
 - durable SQLite-backed model preferences API
 - browser WebSocket subscribe, prompt, ping, history replay
+- active participant presence, leave events, presence status updates, and typing-triggered sandbox
+  warm-up
 - sandbox WebSocket authentication, command dispatch, event ingest, and ACK response
 - durable integration-event table
 - normalized local GitLab ingress route that creates sessions and enqueues prompts
