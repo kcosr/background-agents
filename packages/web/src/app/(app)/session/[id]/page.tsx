@@ -32,8 +32,9 @@ import { copyToClipboard, formatModelNameLower } from "@/lib/format";
 import { archiveSession } from "@/lib/archive-session";
 import { SHORTCUT_LABELS } from "@/lib/keyboard-shortcuts";
 import {
+  isArchivedSessionListKey,
+  isUnarchivedSessionListKey,
   removeSessionFromList,
-  SIDEBAR_SESSIONS_KEY,
   type SessionListResponse,
 } from "@/lib/session-list";
 import { useMediaQuery } from "@/hooks/use-media-query";
@@ -54,8 +55,6 @@ import { Combobox, type ComboboxGroup } from "@/components/ui/combobox";
 import { useSessionParticipants } from "@/lib/participants";
 
 type ToolCallEvent = Extract<SandboxEvent, { type: "tool_call" }>;
-import type { SessionItem } from "@/components/session-sidebar";
-
 // Event grouping types
 type EventGroup =
   | { type: "tool_group"; events: ToolCallEvent[]; id: string }
@@ -69,8 +68,6 @@ type FallbackSessionInfo = {
   repoName: string | null;
   title: string | null;
 };
-
-type SessionsResponse = { sessions: SessionItem[] };
 
 // Group consecutive tool calls of the same type
 function groupEvents(events: SandboxEvent[]): EventGroup[] {
@@ -253,7 +250,7 @@ function SessionPageContent() {
     const didArchive = await archiveSession(sessionId);
     if (didArchive) {
       await mutate<SessionListResponse>(
-        SIDEBAR_SESSIONS_KEY,
+        isUnarchivedSessionListKey,
         (current) =>
           current
             ? { ...current, sessions: removeSessionFromList(current.sessions, sessionId) }
@@ -267,8 +264,8 @@ function SessionPageContent() {
   const renameSession = useCallback(
     async (title: string) => {
       const updatedAt = Date.now();
-      const updateSessionsTitle = (data?: SessionsResponse): SessionsResponse => {
-        if (!data?.sessions) return { sessions: [] };
+      const updateSessionsTitle = (data?: SessionListResponse): SessionListResponse | undefined => {
+        if (!data?.sessions) return data;
         return {
           ...data,
           sessions: data.sessions.map((session) =>
@@ -278,22 +275,18 @@ function SessionPageContent() {
       };
 
       try {
-        await mutate<SessionsResponse>(
-          "/api/sessions",
-          async (currentData?: SessionsResponse) => {
-            const success = await triggerRename({ title });
-            if (!success) {
-              throw new Error("Failed to update session title");
-            }
-            return updateSessionsTitle(currentData);
-          },
-          {
-            optimisticData: updateSessionsTitle,
-            rollbackOnError: true,
-            populateCache: true,
-            revalidate: true,
-          }
-        );
+        const success = await triggerRename({ title });
+        if (!success) {
+          throw new Error("Failed to update session title");
+        }
+        await mutate<SessionListResponse>(isUnarchivedSessionListKey, updateSessionsTitle, {
+          populateCache: true,
+          revalidate: true,
+        });
+        await mutate<SessionListResponse>(isArchivedSessionListKey, updateSessionsTitle, {
+          populateCache: true,
+          revalidate: false,
+        });
         return true;
       } catch {
         return false;
@@ -305,9 +298,20 @@ function SessionPageContent() {
   const { trigger: handleUnarchive } = useSWRMutation(
     `/api/sessions/${sessionId}/unarchive`,
     (url: string) =>
-      fetch(url, { method: "POST" }).then((r) => {
-        if (r.ok) mutate(SIDEBAR_SESSIONS_KEY);
-        else console.error("Failed to unarchive session");
+      fetch(url, { method: "POST" }).then(async (r) => {
+        if (r.ok) {
+          await mutate<SessionListResponse>(
+            isArchivedSessionListKey,
+            (current) =>
+              current
+                ? { ...current, sessions: removeSessionFromList(current.sessions, sessionId) }
+                : current,
+            { revalidate: false, populateCache: true }
+          );
+          mutate(isUnarchivedSessionListKey);
+        } else {
+          console.error("Failed to unarchive session");
+        }
       }),
     { throwOnError: false }
   );
@@ -363,7 +367,7 @@ function SessionPageContent() {
     sendPrompt(prompt, selectedModel, reasoningEffort);
     setPrompt("");
     // Revalidate sidebar so this session bubbles to the top
-    mutate(SIDEBAR_SESSIONS_KEY);
+    mutate(isUnarchivedSessionListKey);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
