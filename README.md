@@ -3,7 +3,7 @@
 > [!WARNING] Slop fork for experiments. This branch explores running Open-Inspect locally with
 > SQLite-backed durability, local multi-user collaboration, and AW Gateway sandboxes. The goal is to
 > replace the hosted Cloudflare control-plane/D1/Durable Object layer and Modal sandbox data plane
-> with services you can run on your own network.
+> with services you can run on your own network. See [FORK.md](FORK.md) for the fork ledger.
 
 An open-source background agents coding system inspired by
 [Ramp's Inspect](https://builders.ramp.com/post/why-we-built-our-background-agent).
