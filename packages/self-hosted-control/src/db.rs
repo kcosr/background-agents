@@ -1769,8 +1769,8 @@ mod tests {
                 owner_participant_id: participant_id.clone(),
                 user_id: "user-1".into(),
                 scm_user_id: None,
-                scm_login: Some("kevin".into()),
-                scm_name: Some("Kevin".into()),
+                scm_login: Some("alice".into()),
+                scm_name: Some("Alice".into()),
                 scm_email: None,
                 avatar_url: None,
             })

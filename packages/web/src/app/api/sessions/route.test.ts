@@ -44,9 +44,9 @@ describe("sessions API route", () => {
     vi.mocked(getServerSession).mockResolvedValue({
       user: {
         id: "user-1",
-        login: "kevin",
-        name: "Kevin",
-        email: "kevin@example.test",
+        login: "alice",
+        name: "Alice",
+        email: "alice@example.test",
         image: "https://example.test/avatar.png",
       },
     } as never);
@@ -93,9 +93,9 @@ describe("sessions API route", () => {
       scmRefreshToken: "refresh-token",
       scmTokenExpiresAt: 123,
       scmUserId: "user-1",
-      scmLogin: "kevin",
-      scmName: "Kevin",
-      scmEmail: "kevin@example.test",
+      scmLogin: "alice",
+      scmName: "Alice",
+      scmEmail: "alice@example.test",
       scmAvatarUrl: "https://example.test/avatar.png",
       userId: "user-1",
     });

@@ -673,8 +673,8 @@ mod tests {
                 user_id: "user-1".into(),
                 scm_user_id: None,
                 scm_login: None,
-                scm_name: Some("Kevin".into()),
-                scm_email: Some("kevin@example.test".into()),
+                scm_name: Some("Alice".into()),
+                scm_email: Some("alice@example.test".into()),
                 avatar_url: None,
             })
             .unwrap();
@@ -722,8 +722,8 @@ mod tests {
                 user_id: "user-1".into(),
                 scm_user_id: None,
                 scm_login: None,
-                scm_name: Some("Kevin".into()),
-                scm_email: Some("kevin@example.test".into()),
+                scm_name: Some("Alice".into()),
+                scm_email: Some("alice@example.test".into()),
                 avatar_url: None,
             })
             .unwrap();
@@ -786,8 +786,8 @@ mod tests {
                 user_id: "user-1".into(),
                 scm_user_id: None,
                 scm_login: None,
-                scm_name: Some("Kevin".into()),
-                scm_email: Some("kevin@example.test".into()),
+                scm_name: Some("Alice".into()),
+                scm_email: Some("alice@example.test".into()),
                 avatar_url: None,
             })
             .unwrap();
