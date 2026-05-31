@@ -121,6 +121,8 @@ function dedupeAndGroupEvents(events: SandboxEvent[]): EventGroup[] {
   const seenToolCalls = new Map<string, number>();
   const seenCompletions = new Set<string>();
   const seenTokens = new Map<string, number>();
+  const seenUserMessages = new Set<string>();
+  const seenErrors = new Set<string>();
 
   for (const event of events) {
     if (event.type === "tool_call" && event.callId) {
@@ -146,6 +148,17 @@ function dedupeAndGroupEvents(events: SandboxEvent[]): EventGroup[] {
       }
       seenTokens.set(event.messageId, filteredEvents.length);
       filteredEvents.push(event);
+    } else if (event.type === "user_message" && event.messageId) {
+      if (!seenUserMessages.has(event.messageId)) {
+        seenUserMessages.add(event.messageId);
+        filteredEvents.push(event);
+      }
+    } else if (event.type === "error" && event.messageId) {
+      const key = `${event.messageId}:${event.error}`;
+      if (!seenErrors.has(key)) {
+        seenErrors.add(key);
+        filteredEvents.push(event);
+      }
     } else {
       // All other events (user_message, git_sync, etc.) - add as-is
       filteredEvents.push(event);

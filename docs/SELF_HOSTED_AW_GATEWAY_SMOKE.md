@@ -70,23 +70,15 @@ runtime, CLI path, default runtime usability, and local `aw-gateway` binary path
 
 By default the full harness asks `aw-gateway` to use its Docker-compatible runtime shape and points
 that runtime at local `podman` when Podman is installed. This avoids Podman's SELinux `:Z` bind
-mount suffixes in rootless environments while still keeping execution local. The harness falls back
-to an isolated temporary containers storage config when the host's default containers store is
-unusable, and applies `--security-opt label=disable` when the selected CLI is Podman. Override these
-when a deployment uses a different local runtime:
+mount suffixes in rootless environments while still keeping execution local. The host container
+runtime must be usable with its normal storage configuration; the harness does not create a separate
+container store. It applies `--security-opt label=disable` when the selected CLI is Podman. Override
+these when a deployment uses a different local runtime:
 
 ```bash
 OI_SMOKE_CONTAINER_RUNTIME=docker \
 OI_SMOKE_CONTAINER_CLI=docker \
 OI_SMOKE_CONTAINER_SECURITY_OPT= \
-  packages/self-hosted-control/scripts/aw-gateway-smoke.sh --build-image --run
-```
-
-For repeated image-build attempts on a host whose default containers store is broken, use a
-persistent local fallback store:
-
-```bash
-OI_SMOKE_CONTAINER_STORAGE_DIR="$PWD/.cache/open-inspect-smoke/containers" \
   packages/self-hosted-control/scripts/aw-gateway-smoke.sh --build-image --run
 ```
 

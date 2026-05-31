@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, useCallback } from "react";
 import { mutate } from "swr";
 import { SIDEBAR_SESSIONS_KEY } from "@/lib/session-list";
+import { createBrowserId } from "@/lib/browser-id";
 import type { Artifact, SandboxEvent } from "@/types/session";
 import type {
   ParticipantPresence,
@@ -125,6 +126,52 @@ function toUiSandboxEvent(event: SharedSandboxEvent): SandboxEvent {
     ...event,
     timestamp: typeof event.timestamp === "number" ? event.timestamp : Date.now() / 1000,
   };
+}
+
+function eventDedupeKey(event: SandboxEvent): string | null {
+  switch (event.type) {
+    case "user_message":
+    case "token":
+    case "execution_complete":
+    case "step_start":
+    case "step_finish":
+      return `${event.type}:${event.messageId}`;
+    case "error":
+      return `${event.type}:${event.messageId}:${event.error}`;
+    case "tool_call":
+    case "tool_result":
+      return `${event.type}:${event.callId}`;
+    case "artifact":
+      return event.artifactId ? `${event.type}:${event.artifactId}` : null;
+    default:
+      return null;
+  }
+}
+
+function dedupeEvents(events: SandboxEvent[]): SandboxEvent[] {
+  const result: SandboxEvent[] = [];
+  const indexes = new Map<string, number>();
+
+  for (const event of events) {
+    const key = eventDedupeKey(event);
+    if (!key) {
+      result.push(event);
+      continue;
+    }
+
+    const existingIndex = indexes.get(key);
+    if (existingIndex === undefined) {
+      indexes.set(key, result.length);
+      result.push(event);
+      continue;
+    }
+
+    if (event.type === "token" || event.type === "tool_call" || event.type === "tool_result") {
+      result[existingIndex] = event;
+    }
+  }
+
+  return result;
 }
 
 type PrState = NonNullable<NonNullable<Artifact["metadata"]>["prState"]>;
@@ -259,21 +306,23 @@ export function useSessionSocket(sessionId: string): UseSessionSocketReturn {
       if (pendingTextRef.current) {
         const pending = pendingTextRef.current;
         pendingTextRef.current = null;
-        setEvents((prev) => [
-          ...prev,
-          {
-            type: "token",
-            content: pending.content,
-            messageId: pending.messageId,
-            sandboxId: pending.sandboxId,
-            timestamp: pending.timestamp,
-          },
-        ]);
+        setEvents((prev) =>
+          dedupeEvents([
+            ...prev,
+            {
+              type: "token",
+              content: pending.content,
+              messageId: pending.messageId,
+              sandboxId: pending.sandboxId,
+              timestamp: pending.timestamp,
+            },
+          ])
+        );
       }
-      setEvents((prev) => [...prev, event]);
+      setEvents((prev) => dedupeEvents([...prev, event]));
     } else {
       // Other events (tool_call, user_message, git_sync, etc.) - add normally
-      setEvents((prev) => [...prev, event]);
+      setEvents((prev) => dedupeEvents([...prev, event]));
     }
 
     if (
@@ -324,7 +373,9 @@ export function useSessionSocket(sessionId: string): UseSessionSocketReturn {
           // Process batched replay events in a single state update
           setEvents(
             data.replay
-              ? collapseTokenEvents(data.replay.events.map(toUiSandboxEvent), pendingTextRef)
+              ? dedupeEvents(
+                  collapseTokenEvents(data.replay.events.map(toUiSandboxEvent), pendingTextRef)
+                )
               : []
           );
           setHasMoreHistory(data.replay?.hasMore ?? false);
@@ -350,7 +401,7 @@ export function useSessionSocket(sessionId: string): UseSessionSocketReturn {
 
         case "history_page": {
           // Prepend older events to the beginning
-          setEvents((prev) => [...data.items.map(toUiSandboxEvent), ...prev]);
+          setEvents((prev) => dedupeEvents([...data.items.map(toUiSandboxEvent), ...prev]));
           setHasMoreHistory(data.hasMore ?? false);
           cursorRef.current = data.cursor ?? null;
           setLoadingHistory(false);
@@ -592,7 +643,7 @@ export function useSessionSocket(sessionId: string): UseSessionSocketReturn {
         JSON.stringify({
           type: "subscribe",
           token: wsTokenRef.current,
-          clientId: crypto.randomUUID(),
+          clientId: createBrowserId(),
         })
       );
     };
@@ -711,16 +762,18 @@ export function useSessionSocket(sessionId: string): UseSessionSocketReturn {
     if (pendingTextRef.current) {
       const pending = pendingTextRef.current;
       pendingTextRef.current = null;
-      setEvents((prev) => [
-        ...prev,
-        {
-          type: "token",
-          content: pending.content,
-          messageId: pending.messageId,
-          sandboxId: pending.sandboxId,
-          timestamp: pending.timestamp,
-        },
-      ]);
+      setEvents((prev) =>
+        dedupeEvents([
+          ...prev,
+          {
+            type: "token",
+            content: pending.content,
+            messageId: pending.messageId,
+            sandboxId: pending.sandboxId,
+            timestamp: pending.timestamp,
+          },
+        ])
+      );
     }
     wsRef.current.send(JSON.stringify({ type: "stop" }));
   }, []);

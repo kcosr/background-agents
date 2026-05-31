@@ -17,12 +17,10 @@ Options:
 
 Environment:
   OI_SMOKE_AW_GATEWAY_BIN      default: aw-gateway on PATH, then ../aw-gateway build outputs
-  OI_SMOKE_CONTAINER_RUNTIME   default: docker
+  OI_SMOKE_CONTAINER_RUNTIME   default: podman when Podman is selected, otherwise docker
   OI_SMOKE_CONTAINER_CLI       default: podman when available, otherwise docker
   OI_SMOKE_CONTAINER_SECURITY_OPT
                                 default: label=disable for podman, empty otherwise
-  OI_SMOKE_CONTAINER_STORAGE_DIR
-                                default: generated temp dir when default store is unusable
   OI_SMOKE_AW_GATEWAY_PORT     default: 18080
   OI_SMOKE_CONTROL_PORT        default: 18787
   OI_SMOKE_AW_GATEWAY_TOKEN    default: generated
@@ -78,19 +76,24 @@ gateway_config_template="packages/self-hosted-control/examples/aw-gateway/aw-gat
 control_manifest="packages/self-hosted-control/Cargo.toml"
 gateway_repo="../aw-gateway"
 
-container_runtime="${OI_SMOKE_CONTAINER_RUNTIME:-docker}"
 if [[ -n "${OI_SMOKE_CONTAINER_CLI:-}" ]]; then
   container_cli="$OI_SMOKE_CONTAINER_CLI"
 elif command -v podman >/dev/null 2>&1; then
   container_cli="podman"
 else
-  container_cli="$container_runtime"
+  container_cli="docker"
+fi
+if [[ -n "${OI_SMOKE_CONTAINER_RUNTIME:-}" ]]; then
+  container_runtime="$OI_SMOKE_CONTAINER_RUNTIME"
+elif [[ "$(basename "$container_cli")" == "podman" ]]; then
+  container_runtime="podman"
+else
+  container_runtime="docker"
 fi
 container_security_opt="${OI_SMOKE_CONTAINER_SECURITY_OPT:-}"
 if [[ -z "$container_security_opt" && "$(basename "$container_cli")" == "podman" ]]; then
   container_security_opt="label=disable"
 fi
-container_storage_dir="${OI_SMOKE_CONTAINER_STORAGE_DIR:-}"
 container_control_host="${OI_SMOKE_CONTAINER_CONTROL_HOST:-}"
 if [[ -z "$container_control_host" ]]; then
   case "$container_runtime" in
@@ -173,27 +176,13 @@ prepare_container_runtime() {
   if container_runtime_available; then
     return 0
   fi
+
+  echo "$container_cli is installed but not usable by this shell. Fix the host container runtime before running the smoke harness." >&2
   if [[ -n "${CONTAINERS_STORAGE_CONF:-}" ]]; then
-    echo "$container_cli is installed but unusable with CONTAINERS_STORAGE_CONF=$CONTAINERS_STORAGE_CONF" >&2
-    "$container_cli" info >&2 || true
-    exit 1
+    echo "CONTAINERS_STORAGE_CONF=$CONTAINERS_STORAGE_CONF" >&2
   fi
-
-  local storage_root="${container_storage_dir:-$tmp_dir/containers-storage}"
-  mkdir -p "$storage_root"
-  cat >"$storage_root/storage.conf" <<EOF
-[storage]
-driver = "overlay"
-graphroot = "$storage_root/graph"
-runroot = "$storage_root/run"
-EOF
-  export CONTAINERS_STORAGE_CONF="$storage_root/storage.conf"
-
-  if ! container_runtime_available; then
-    echo "$container_cli is installed but not usable by this shell, even with local storage config" >&2
-    "$container_cli" info >&2 || true
-    exit 1
-  fi
+  "$container_cli" info >&2 || true
+  exit 1
 }
 
 validate_static_artifacts() {
@@ -229,7 +218,6 @@ Local aw-gateway smoke plan:
   container CLI:      $container_cli
   container CLI path: $(command -v "$container_cli" 2>/dev/null || echo missing)
   security opt:       ${container_security_opt:-none}
-  storage fallback:   ${container_storage_dir:-temporary}
   container usable:   $(container_runtime_available && echo yes || echo no)
   aw-gateway binary:  $(find_gateway_bin || echo missing)
 
@@ -312,10 +300,6 @@ run_smoke() {
     fi
     if [[ -n "${control_pid:-}" ]]; then kill "$control_pid" 2>/dev/null; wait "$control_pid" 2>/dev/null; fi
     if [[ -n "${gateway_pid:-}" ]]; then kill "$gateway_pid" 2>/dev/null; wait "$gateway_pid" 2>/dev/null; fi
-    if [[ -n "${CONTAINERS_STORAGE_CONF:-}" && "$CONTAINERS_STORAGE_CONF" == "$tmp_dir/"* ]]; then
-      "$container_cli" system reset -f >/dev/null 2>&1 || true
-      "$container_cli" unshare rm -rf "$tmp_dir" >/dev/null 2>&1 || true
-    fi
     rm -rf "$tmp_dir"
   }
   trap cleanup EXIT

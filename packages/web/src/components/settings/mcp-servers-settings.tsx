@@ -10,6 +10,7 @@ import {
   deleteMcpServer,
 } from "@/hooks/use-mcp-servers";
 import { useRepos } from "@/hooks/use-repos";
+import { createBrowserId } from "@/lib/browser-id";
 import { parseMaybeEnvContent } from "@/lib/env-paste";
 import { PlusIcon, TerminalIcon, GlobeIcon, ChevronRightIcon } from "@/components/ui/icons";
 import { Button } from "@/components/ui/button";
@@ -34,7 +35,7 @@ type ScopeMode = "global" | "selected";
 type EnvRow = { id: string; key: string; value: string };
 
 function createEnvRow(init?: { key: string; value: string }): EnvRow {
-  return { id: crypto.randomUUID(), key: init?.key ?? "", value: init?.value ?? "" };
+  return { id: createBrowserId(), key: init?.key ?? "", value: init?.value ?? "" };
 }
 
 function envRowsToRecord(rows: EnvRow[]): Record<string, string> {

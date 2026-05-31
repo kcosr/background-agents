@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { createBrowserId } from "@/lib/browser-id";
 
 import { normalizeKey, parseMaybeEnvContent, type ParsedEnvEntry } from "@/lib/env-paste";
 
@@ -66,12 +67,8 @@ function getUtf8Size(value: string): number {
 }
 
 function createRow(partial?: Partial<SecretRow>): SecretRow {
-  const id =
-    typeof crypto !== "undefined" && "randomUUID" in crypto
-      ? crypto.randomUUID()
-      : Math.random().toString(36).slice(2);
   return {
-    id,
+    id: createBrowserId(),
     key: "",
     value: "",
     existing: false,

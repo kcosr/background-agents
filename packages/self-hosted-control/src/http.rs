@@ -9,10 +9,14 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, patch, post},
 };
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
 use tokio::fs;
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -100,6 +104,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/sessions/{id}/events", get(list_events))
         .route("/sessions/{id}/messages", get(list_messages))
         .route("/sessions/{id}/scm-credentials", post(scm_credentials))
+        .route(
+            "/sessions/{id}/openai-token-refresh",
+            post(openai_token_refresh),
+        )
         .route("/sessions/{id}/media", post(upload_media))
         .route("/sessions/{id}/media/{artifact_id}", get(get_media))
         .route("/sessions/{id}/ws", get(session_ws))
@@ -1233,6 +1241,162 @@ async fn scm_credentials(
             "expires_at_epoch_ms": credentials.expires_at_epoch_ms,
         })),
     ))
+}
+
+#[derive(Debug, Deserialize)]
+struct OpenAiTokenResponse {
+    id_token: Option<String>,
+    access_token: String,
+    refresh_token: String,
+    expires_in: Option<i64>,
+}
+
+async fn openai_token_refresh(
+    State(state): State<AppState>,
+    Path(session_id): Path<String>,
+    headers: HeaderMap,
+) -> Result<
+    (
+        StatusCode,
+        [(axum::http::HeaderName, &'static str); 1],
+        Json<Value>,
+    ),
+    ApiError,
+> {
+    validate_sandbox_http_auth(&state, &session_id, &headers)?;
+    let cipher = require_secret_cipher(&state)?;
+    let session = state
+        .database
+        .session(&session_id)?
+        .ok_or_else(|| ApiError::not_found("session not found"))?;
+    let secrets = state.database.resolve_secrets_for_repo(
+        cipher,
+        &session.repo_provider,
+        &session.repo_owner,
+        &session.repo_name,
+    )?;
+    let refresh_token = secrets
+        .get("OPENAI_OAUTH_REFRESH_TOKEN")
+        .cloned()
+        .ok_or_else(|| ApiError {
+            status: StatusCode::NOT_FOUND,
+            message: "OPENAI_OAUTH_REFRESH_TOKEN not configured".to_string(),
+        })?;
+
+    let tokens = refresh_openai_oauth_token(&refresh_token).await?;
+    let expires_in = tokens.expires_in.unwrap_or(3600);
+    let expires_at = crate::db::now_ms() + expires_in * 1000;
+    let account_id = extract_openai_account_id(&tokens)
+        .or_else(|| secrets.get("OPENAI_OAUTH_ACCOUNT_ID").cloned());
+
+    let mut secrets_to_write = BTreeMap::from([
+        (
+            "OPENAI_OAUTH_REFRESH_TOKEN".to_string(),
+            tokens.refresh_token.clone(),
+        ),
+        (
+            "OPENAI_OAUTH_ACCESS_TOKEN".to_string(),
+            tokens.access_token.clone(),
+        ),
+        (
+            "OPENAI_OAUTH_ACCESS_TOKEN_EXPIRES_AT".to_string(),
+            expires_at.to_string(),
+        ),
+    ]);
+    if let Some(account_id) = &account_id {
+        secrets_to_write.insert("OPENAI_OAUTH_ACCOUNT_ID".to_string(), account_id.clone());
+    }
+    state.database.set_repo_secrets(
+        cipher,
+        &session.repo_provider,
+        &session.repo_owner,
+        &session.repo_name,
+        secrets_to_write,
+    )?;
+
+    Ok((
+        StatusCode::OK,
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({
+            "access_token": tokens.access_token,
+            "expires_in": expires_in,
+            "account_id": account_id,
+        })),
+    ))
+}
+
+async fn refresh_openai_oauth_token(refresh_token: &str) -> Result<OpenAiTokenResponse, ApiError> {
+    let response = reqwest::Client::new()
+        .post("https://auth.openai.com/oauth/token")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .form(&[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh_token),
+            ("client_id", "app_EMoamEEZ73f0CkXaXp7hrann"),
+        ])
+        .send()
+        .await
+        .map_err(|error| ApiError {
+            status: StatusCode::BAD_GATEWAY,
+            message: format!("OpenAI token refresh request failed: {error}"),
+        })?;
+
+    let status = response.status();
+    let body = response.text().await.map_err(|error| ApiError {
+        status: StatusCode::BAD_GATEWAY,
+        message: format!("OpenAI token refresh response failed: {error}"),
+    })?;
+    if !status.is_success() {
+        return Err(ApiError {
+            status: StatusCode::BAD_GATEWAY,
+            message: format!("OpenAI token refresh failed: {status}"),
+        });
+    }
+
+    serde_json::from_str(&body).map_err(|error| ApiError {
+        status: StatusCode::BAD_GATEWAY,
+        message: format!("OpenAI token refresh JSON was invalid: {error}"),
+    })
+}
+
+fn extract_openai_account_id(tokens: &OpenAiTokenResponse) -> Option<String> {
+    for token in [
+        tokens.id_token.as_deref(),
+        Some(tokens.access_token.as_str()),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let Some(payload) = decode_jwt_payload(token) else {
+            continue;
+        };
+        if let Some(account_id) = payload.get("chatgpt_account_id").and_then(Value::as_str) {
+            return Some(account_id.to_string());
+        }
+        if let Some(account_id) = payload
+            .get("https://api.openai.com/auth")
+            .and_then(|value| value.get("chatgpt_account_id"))
+            .and_then(Value::as_str)
+        {
+            return Some(account_id.to_string());
+        }
+        if let Some(account_id) = payload
+            .get("organizations")
+            .and_then(Value::as_array)
+            .and_then(|organizations| organizations.first())
+            .and_then(|organization| organization.get("id"))
+            .and_then(Value::as_str)
+        {
+            return Some(account_id.to_string());
+        }
+    }
+    None
+}
+
+fn decode_jwt_payload(token: &str) -> Option<Value> {
+    let payload = token.split('.').nth(1)?;
+    let decoded = URL_SAFE_NO_PAD.decode(payload).ok()?;
+    serde_json::from_slice(&decoded).ok()
 }
 
 async fn upload_media(
@@ -3828,6 +3992,78 @@ mod tests {
         assert_eq!(value["username"], "x-access-token");
         assert_eq!(value["password"], "ghp_local");
         assert!(value["expires_at_epoch_ms"].as_i64().unwrap() > crate::db::now_ms());
+    }
+
+    #[tokio::test]
+    async fn openai_token_refresh_requires_configured_secret() {
+        let state = test_state();
+        let (session_id, _) = create_test_session(&state.database);
+        state
+            .database
+            .ensure_sandbox(&session_id, "sandbox-1", "sandbox-token")
+            .unwrap();
+        let app = build_router(state);
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/sessions/{session_id}/openai-token-refresh"))
+                    .header(header::AUTHORIZATION, "Bearer sandbox-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        let value: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["error"], "OPENAI_OAUTH_REFRESH_TOKEN not configured");
+    }
+
+    #[test]
+    fn extract_openai_account_id_reads_supported_claims() {
+        let direct = OpenAiTokenResponse {
+            id_token: Some(make_jwt(json!({ "chatgpt_account_id": "acct_direct" }))),
+            access_token: "invalid".into(),
+            refresh_token: "refresh".into(),
+            expires_in: Some(3600),
+        };
+        assert_eq!(
+            extract_openai_account_id(&direct).as_deref(),
+            Some("acct_direct")
+        );
+
+        let nested = OpenAiTokenResponse {
+            id_token: None,
+            access_token: make_jwt(json!({
+                "https://api.openai.com/auth": { "chatgpt_account_id": "acct_nested" }
+            })),
+            refresh_token: "refresh".into(),
+            expires_in: Some(3600),
+        };
+        assert_eq!(
+            extract_openai_account_id(&nested).as_deref(),
+            Some("acct_nested")
+        );
+
+        let organization = OpenAiTokenResponse {
+            id_token: None,
+            access_token: make_jwt(json!({ "organizations": [{ "id": "org_123" }] })),
+            refresh_token: "refresh".into(),
+            expires_in: Some(3600),
+        };
+        assert_eq!(
+            extract_openai_account_id(&organization).as_deref(),
+            Some("org_123")
+        );
+    }
+
+    fn make_jwt(payload: Value) -> String {
+        let header = URL_SAFE_NO_PAD.encode(r#"{"alg":"none"}"#);
+        let payload = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&payload).unwrap());
+        format!("{header}.{payload}.sig")
     }
 
     #[tokio::test]

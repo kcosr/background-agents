@@ -405,6 +405,97 @@ describe("useSessionSocket", () => {
     });
   });
 
+  it("deduplicates repeated renderable session events by stable ids", async () => {
+    const { result } = renderHook(() => useSessionSocket("session-1"));
+
+    await waitFor(() => {
+      expect(FakeWebSocket.instances).toHaveLength(1);
+    });
+
+    const socket = FakeWebSocket.instances[0];
+    act(() => {
+      socket.open();
+      socket.receive(createSubscribedMessage());
+      socket.receive({
+        type: "sandbox_event",
+        event: {
+          type: "user_message",
+          content: "hello",
+          messageId: "message-1",
+          timestamp: 1,
+          author: { participantId: "participant-1", name: "Test User" },
+        },
+      });
+      socket.receive({
+        type: "sandbox_event",
+        event: {
+          type: "user_message",
+          content: "hello",
+          messageId: "message-1",
+          timestamp: 1,
+          author: { participantId: "participant-1", name: "Test User" },
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(result.current.events).toHaveLength(1);
+    });
+
+    act(() => {
+      socket.receive({
+        type: "sandbox_event",
+        event: {
+          type: "error",
+          error: "failed",
+          messageId: "message-1",
+          sandboxId: "sandbox-1",
+          timestamp: 2,
+        },
+      });
+      socket.receive({
+        type: "sandbox_event",
+        event: {
+          type: "error",
+          error: "failed",
+          messageId: "message-1",
+          sandboxId: "sandbox-1",
+          timestamp: 2,
+        },
+      });
+      socket.receive({
+        type: "sandbox_event",
+        event: {
+          type: "execution_complete",
+          success: false,
+          error: "failed",
+          messageId: "message-1",
+          sandboxId: "sandbox-1",
+          timestamp: 3,
+        },
+      });
+      socket.receive({
+        type: "sandbox_event",
+        event: {
+          type: "execution_complete",
+          success: false,
+          error: "failed",
+          messageId: "message-1",
+          sandboxId: "sandbox-1",
+          timestamp: 3,
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(result.current.events.map((event) => event.type)).toEqual([
+        "user_message",
+        "error",
+        "execution_complete",
+      ]);
+    });
+  });
+
   it("updates sessionState.branchName from session_branch without mutating the sidebar cache", async () => {
     const { result } = renderHook(() => useSessionSocket("session-1"));
 
